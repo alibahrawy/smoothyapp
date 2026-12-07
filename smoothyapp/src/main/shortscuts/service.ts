@@ -7,7 +7,7 @@ import {
   validateShortsCutsConfig,
 } from './store';
 import { createShortcutManager, type ShortcutRegistration } from './shortcuts';
-import { getFrontmostAppName, shortcutsAllowedFor } from './frontmost';
+import { disposeFrontmostWatcher, getFrontmostAppName, shortcutsAllowedFor } from './frontmost';
 import { ShortsCutsServer, type ShortsCutsApplyResponse, type ShortsCutsMobileState } from './server';
 import {
   FREE_DECK_KEYS,
@@ -308,8 +308,32 @@ export function createShortsCutsService(options: ServiceOptions) {
   }
 
   // Keep deck keys active only while Premiere (or Smoothy) is in front.
-  function startFocusWatch() {
-    if (focusTimer || (process.platform !== 'darwin' && process.platform !== 'win32')) return;
+  // Avoid spawning OS focus checks (lsappinfo / PowerShell) when no keyboard
+  // shortcuts are bound or when Premiere is disconnected and every bound
+  // shortcut targets Premiere.
+  function stopFocusWatch() {
+    if (focusTimer) {
+      clearInterval(focusTimer);
+      focusTimer = null;
+    }
+    disposeFrontmostWatcher();
+  }
+
+  function syncFocusWatch() {
+    if (process.platform !== 'darwin' && process.platform !== 'win32') return;
+    const deck = store.get().deck;
+    const bound = activeDeck(deck).filter((item) => Boolean(item.shortcut));
+    if (!bound.length) {
+      stopFocusWatch();
+      manager.setFocusAllowed(true);
+      return;
+    }
+    if (!options.connected() && bound.every((item) => itemNeedsPremiere(item, deck))) {
+      stopFocusWatch();
+      manager.setFocusAllowed(false);
+      return;
+    }
+    if (focusTimer) return;
     const check = async () => {
       if (focusChecking) return;
       focusChecking = true;
@@ -322,6 +346,29 @@ export function createShortsCutsService(options: ServiceOptions) {
     focusTimer = setInterval(() => void check(), 800);
     focusTimer.unref?.();
     void check();
+  }
+
+  function syncIdleWatch() {
+    if (server.running) {
+      if (idleTimer) return;
+      idleTimer = setInterval(() => {
+        if (options.allowed() !== lastAllowed) applyEntitlement();
+        if (!server.running) {
+          syncIdleWatch();
+          return;
+        }
+        const last = Math.max(server.state().lastClientAt || 0, remoteSince);
+        if (Date.now() - last < REMOTE_IDLE_MS) return;
+        server.stop();
+        store.setServer({ enabled: false, port: store.get().serverPort });
+        syncIdleWatch();
+        notify();
+      }, 60_000);
+      idleTimer.unref?.();
+    } else if (idleTimer) {
+      clearInterval(idleTimer);
+      idleTimer = null;
+    }
   }
 
   // The phone remote listens on the local network, so switch it off after two
@@ -340,32 +387,19 @@ export function createShortsCutsService(options: ServiceOptions) {
     if (!result.success) console.warn('[ShortsCuts] Some shortcuts could not be registered:', result.error);
     if (store.get().serverEnabled && !server.running) {
       remoteSince = Date.now();
-      void server.start(store.get().serverPort).then(() => notify()).catch((error) => {
+      void server.start(store.get().serverPort).then(() => { syncIdleWatch(); notify(); }).catch((error) => {
         console.error('[ShortsCuts] Could not start the phone remote:', error);
+        syncIdleWatch();
         notify();
       });
     }
+    syncFocusWatch();
+    syncIdleWatch();
     notify();
-  }
-
-  function startIdleWatch() {
-    if (idleTimer) return;
-    idleTimer = setInterval(() => {
-      if (options.allowed() !== lastAllowed) applyEntitlement();
-      if (!server.running) return;
-      const last = Math.max(server.state().lastClientAt || 0, remoteSince);
-      if (Date.now() - last < REMOTE_IDLE_MS) return;
-      server.stop();
-      store.setServer({ enabled: false, port: store.get().serverPort });
-      notify();
-    }, 60_000);
-    idleTimer.unref?.();
   }
 
   return {
     init() {
-      startFocusWatch();
-      startIdleWatch();
       applyEntitlement();
     },
 
@@ -373,8 +407,7 @@ export function createShortsCutsService(options: ServiceOptions) {
     refreshEntitlement: applyEntitlement,
 
     dispose() {
-      if (focusTimer) clearInterval(focusTimer);
-      focusTimer = null;
+      stopFocusWatch();
       if (idleTimer) clearInterval(idleTimer);
       idleTimer = null;
       manager.unregisterAll();
@@ -383,7 +416,10 @@ export function createShortsCutsService(options: ServiceOptions) {
 
     state,
 
-    notify,
+    notify() {
+      syncFocusWatch();
+      notify();
+    },
 
     async saveDeck(value: unknown): Promise<ShortsCutsState> {
       const previous = new Set(store.get().deck.map((item) => item.id));
@@ -396,6 +432,7 @@ export function createShortsCutsService(options: ServiceOptions) {
       const registration = manager.register(activeDeck(next.deck));
       if (!registration.success) throw new Error(registration.error || 'Those keyboard shortcuts are not available.');
       store.saveDeck(next);
+      syncFocusWatch();
       // One event per key that this successful save added. Edits, reorders,
       // folders, layout changes and removals are configuration and add none.
       for (const item of next.deck) {
@@ -418,6 +455,7 @@ export function createShortsCutsService(options: ServiceOptions) {
       if (enabled) {
         if (server.running && server.port === port) {
           store.setServer({ enabled: true, port });
+          syncIdleWatch();
           notify();
           return state();
         }
@@ -427,6 +465,7 @@ export function createShortsCutsService(options: ServiceOptions) {
         server.stop();
       }
       store.setServer({ enabled, port });
+      syncIdleWatch();
       notify();
       return state();
     },

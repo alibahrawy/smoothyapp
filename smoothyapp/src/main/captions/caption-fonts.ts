@@ -59,8 +59,14 @@ export function ensureCaptionFonts(template: ProCaptionTemplate, bundledFontFold
       fs.mkdirSync(target, { recursive: true });
       fs.copyFileSync(source, destination, fs.constants.COPYFILE_EXCL);
       if (platform === 'win32') {
-        // Per-user fonts on Windows are listed in the registry as well as copied.
-        execFileSync('reg', ['add', 'HKCU\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Fonts', '/v', `${font.family} (TrueType)`, '/t', 'REG_SZ', '/d', destination, '/f'], { stdio: 'ignore', windowsHide: true });
+        try {
+          // Per-user fonts on Windows are listed in the registry as well as copied.
+          execFileSync('reg', ['add', 'HKCU\\Software\\Microsoft\\Windows NT\\CurrentVersion\\Fonts', '/v', `${font.family} (TrueType)`, '/t', 'REG_SZ', '/d', destination, '/f'], { stdio: 'ignore', windowsHide: true });
+        } catch (regError) {
+          // Clean up the unregistered copy so the next send can retry registration.
+          try { fs.rmSync(destination, { force: true }); } catch {}
+          throw regError;
+        }
       }
       result.installed.push(font.family);
     } catch {

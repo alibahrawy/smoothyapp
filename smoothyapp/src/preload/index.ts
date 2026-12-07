@@ -4,6 +4,13 @@
 
 import { contextBridge, ipcRenderer, webUtils } from 'electron';
 
+/** Subscribe to an IPC event channel and return a clean unsubscribe callback (never leaking ipcRenderer). */
+function subscribe<T>(channel: string, callback: (data: T) => void): () => void {
+  const listener = (_: unknown, data: T) => callback(data);
+  ipcRenderer.on(channel, listener);
+  return () => ipcRenderer.removeListener(channel, listener);
+}
+
 contextBridge.exposeInMainWorld('electronAPI', {
   setWindowTitlebarColor: (color: string) => ipcRenderer.invoke('set-window-titlebar-color', color),
   localAudioState: () => ipcRenderer.invoke('local-audio-state'),
@@ -14,16 +21,16 @@ contextBridge.exposeInMainWorld('electronAPI', {
   localAudioCancel: () => ipcRenderer.invoke('local-audio-cancel'),
   localAudioSave: (input: string | { id: string; strength?: number }) => ipcRenderer.invoke('local-audio-save', input),
   localAudioPreview: (id: string) => ipcRenderer.invoke('local-audio-preview', id),
-  onLocalAudioProgress: (callback: (data: { message: string }) => void) => ipcRenderer.on('local-audio-progress', (_, data) => callback(data)),
+  onLocalAudioProgress: (callback: (data: { message: string }) => void) => subscribe('local-audio-progress', callback),
   getAppPreferences: () => ipcRenderer.invoke('get-app-preferences'),
   setStudioEnabled: (value: boolean) => ipcRenderer.invoke('set-studio-enabled', value),
   setAppearance: (value: 'system' | 'light' | 'dark') => ipcRenderer.invoke('set-appearance', value),
   saveChatWritingPrompt: (value: string) => ipcRenderer.invoke('save-chat-writing-prompt', value),
   resetChatWritingPrompt: () => ipcRenderer.invoke('reset-chat-writing-prompt'),
-  onAppPreferencesChanged: (callback: (data: any) => void) => ipcRenderer.on('app-preferences-changed', (_, data) => callback(data)),
+  onAppPreferencesChanged: (callback: (data: any) => void) => subscribe('app-preferences-changed', callback),
   studioSourceImport: (input: { source: 'transcript' | 'sequence' | 'audio'; audioPath?: string }) => ipcRenderer.invoke('studio-source-import', input),
   studioSourceCancel: () => ipcRenderer.invoke('studio-source-cancel'),
-  onStudioSourceProgress: (callback: (data: { message: string }) => void) => { ipcRenderer.on('studio-source-progress', (_, data) => callback(data)); },
+  onStudioSourceProgress: (callback: (data: { message: string }) => void) => subscribe('studio-source-progress', callback),
   studioToolsRun: (input: unknown) => ipcRenderer.invoke('studio-tools-run', input),
   studioToolsCancel: () => ipcRenderer.invoke('studio-tools-cancel'),
   studioToolsHistory: (input: { mode: string; page: number }) => ipcRenderer.invoke('studio-tools-history', input),
@@ -122,14 +129,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
   proUpgradeClick: (feature: string) => ipcRenderer.invoke('pro-upgrade-click', feature),
   openProCheckout: () => ipcRenderer.invoke('pro-checkout-open'),
   proFounderOffer: () => ipcRenderer.invoke('pro-founder-offer'),
-  onProCheckoutComplete: (callback: () => void) => { ipcRenderer.on('pro-checkout-complete', () => callback()); },
+  onProCheckoutComplete: (callback: () => void) => subscribe('pro-checkout-complete', () => callback()),
   nudgeShown: (kind: string, preview?: boolean) => ipcRenderer.invoke('nudge-shown', kind, preview === true),
   nudgeDropped: (kind: string) => ipcRenderer.invoke('nudge-dropped', kind),
   nudgeStatus: () => ipcRenderer.invoke('nudge-status'),
   nudgeAction: (kind: string, action: string, preview?: boolean) => ipcRenderer.invoke('nudge-action', kind, action, preview === true),
-  onNudge: (callback: (payload: { kind: 'pro' | 'social'; runs: number; preview?: boolean }) => void) => {
-    ipcRenderer.on('nudge-show', (_, payload) => callback(payload));
-  },
+  onNudge: (callback: (payload: { kind: 'pro' | 'social'; runs: number; preview?: boolean }) => void) => subscribe('nudge-show', callback),
   openExternal: (url: string) => ipcRenderer.invoke('open-external', url),
 
   // Theme sync
@@ -159,7 +164,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   resolveLoadTimeline: (manual=false,automatic=false) => ipcRenderer.invoke('resolve-load-timeline',manual,automatic),
   resolveCancelMulticam: () => ipcRenderer.invoke('resolve-cancel-multicam'),
   resolveReceiveStatus: () => ipcRenderer.invoke('resolve-receive-status'),
-  onResolveReceiveStatus: (callback:any) => ipcRenderer.on('resolve-receive-status',(_,value)=>callback(value)),
+  onResolveReceiveStatus: (callback: any) => subscribe('resolve-receive-status', callback),
   resolveReceiveCancel: () => ipcRenderer.invoke('resolve-receive-cancel'),
   resolveReceiveCopyCommand: () => ipcRenderer.invoke('resolve-receive-copy-command'),
   resolveReceiveShowFile: () => ipcRenderer.invoke('resolve-receive-show-file'),
@@ -169,10 +174,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
   resolveCheckHandoff: () => ipcRenderer.invoke('resolve-check-handoff'),
   resolveInstallHandoff: () => ipcRenderer.invoke('resolve-install-handoff'),
   resolveCopyHelperCommand: () => ipcRenderer.invoke('resolve-copy-helper-command'),
-  onResolveHandoffStatus: (callback: (data: any) => void) => ipcRenderer.on('resolve-handoff-status', (_, data) => callback(data)),
+  onResolveHandoffStatus: (callback: (data: any) => void) => subscribe('resolve-handoff-status', callback),
 
   // Premiere Bridge
   getBridgeStatus: () => ipcRenderer.invoke('get-bridge-status'),
+  setPremiereBridgeMode: (mode: 'cep' | 'uxp') => ipcRenderer.invoke('set-premiere-bridge-mode', mode),
+  installUxpBridge: () => ipcRenderer.invoke('install-uxp-bridge'),
+  openUxpFolder: () => ipcRenderer.invoke('open-uxp-folder'),
   installBridge: () => ipcRenderer.invoke('install-bridge'),
   installLegacyCepBridge: () => ipcRenderer.invoke('install-legacy-cep-bridge'),
   setCepPath: (customPath?: string) => ipcRenderer.invoke('set-cep-path', customPath),
@@ -180,11 +188,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   // Text chat: signed requests and fixed, inexpensive models only.
   chatRun: (input: any) => ipcRenderer.invoke('chat-run', input),
-  onChatChunk: (callback: (data: { requestId: string; delta: string }) => void) => {
-    const listener = (_: unknown, data: { requestId: string; delta: string }) => callback(data);
-    ipcRenderer.on('chat-chunk', listener);
-    return () => ipcRenderer.removeListener('chat-chunk', listener);
-  },
+  onChatChunk: (callback: (data: { requestId: string; delta: string }) => void) => subscribe('chat-chunk', callback),
   chatCancel: () => ipcRenderer.invoke('chat-cancel'),
   chatReset: () => ipcRenderer.invoke('chat-reset'),
   chatAttach: (kind: 'image' | 'file', slots: number) => ipcRenderer.invoke('chat-attach', kind, slots),
@@ -206,18 +210,18 @@ contextBridge.exposeInMainWorld('electronAPI', {
   assetsReadClipboard: () => ipcRenderer.invoke('assets-read-clipboard'),
   assetsProcessImage: (options: { operation: 'remove-background' | 'upscale'; bytes: Uint8Array; factor?: number }) => ipcRenderer.invoke('assets-process-image', options),
   assetsCancelProcessing: () => ipcRenderer.invoke('assets-cancel-processing'),
-  onAssetsProcessingProgress: (callback: (data: any) => void) => ipcRenderer.on('assets-processing-progress', (_, data) => callback(data)),
+  onAssetsProcessingProgress: (callback: (data: any) => void) => subscribe('assets-processing-progress', callback),
 
   // Local audio collection and no-key Wikimedia Commons stock footage
   audioLibraryState: () => ipcRenderer.invoke('audio-library-state'),
   audioCommunityState: () => ipcRenderer.invoke('audio-community-state'),
   audioFavoriteSharing: (enabled: boolean) => ipcRenderer.invoke('audio-favorite-sharing', enabled),
   audioFavoriteSet: (options: { id: string; active: boolean }) => ipcRenderer.invoke('audio-favorite-set', options),
-  onAudioCommunityChanged: (callback: (data: any) => void) => ipcRenderer.on('audio-community-changed', (_, data) => callback(data)),
+  onAudioCommunityChanged: (callback: (data: any) => void) => subscribe('audio-community-changed', callback),
   audioArchiveSearch: (options: any) => ipcRenderer.invoke('audio-archive-search', options),
   audioArchiveDownload: (options: any) => ipcRenderer.invoke('audio-archive-download', options),
   audioArchiveCancel: () => ipcRenderer.invoke('audio-archive-cancel'),
-  onAudioArchiveProgress: (callback: (data: any) => void) => ipcRenderer.on('audio-archive-progress', (_, data) => callback(data)),
+  onAudioArchiveProgress: (callback: (data: any) => void) => subscribe('audio-archive-progress', callback),
   sfxSearch: (options: any) => ipcRenderer.invoke('sfx-search', options),
   sfxSave: (options: { id: string; send?: boolean }) => ipcRenderer.invoke('sfx-save', options),
   sfxShowFolder: () => ipcRenderer.invoke('sfx-show-folder'),
@@ -230,13 +234,13 @@ contextBridge.exposeInMainWorld('electronAPI', {
   audioLibraryDismiss: (id: string) => ipcRenderer.invoke('audio-library-dismiss', id),
   audioLibraryImport: (id: string) => ipcRenderer.invoke('audio-library-import', id),
   audioLibraryShowFolder: () => ipcRenderer.invoke('audio-library-show-folder'),
-  onAudioLibraryChanged: (callback: (data: any) => void) => ipcRenderer.on('audio-library-changed', (_, data) => callback(data)),
+  onAudioLibraryChanged: (callback: (data: any) => void) => subscribe('audio-library-changed', callback),
   stockGetSettings: () => ipcRenderer.invoke('stock-get-settings'),
   stockSelectFolder: () => ipcRenderer.invoke('stock-select-folder'),
   stockSearch: (input: import('../main/stock-footage').StockSearch) => ipcRenderer.invoke('stock-search', input),
   stockDownload: (options: { videoId: number | string; fileId: number; premiere?: boolean }) => ipcRenderer.invoke('stock-download', options),
   stockCancelDownload: () => ipcRenderer.invoke('stock-cancel-download'),
-  onStockDownloadProgress: (callback: (data: any) => void) => ipcRenderer.on('stock-download-progress', (_, data) => callback(data)),
+  onStockDownloadProgress: (callback: (data: any) => void) => subscribe('stock-download-progress', callback),
 
   // Video Compressor & Media Encoder
   compressorCheckFFmpeg: () => ipcRenderer.invoke('compressor-check-ffmpeg'),
@@ -255,18 +259,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
   compressorSelectFolder: () => ipcRenderer.invoke('compressor-select-folder'),
   compressorSelectSource: (mode?: string) => ipcRenderer.invoke('compressor-select-source', mode),
   compressorSelectOutputFolder: (defaultPath?: string) => ipcRenderer.invoke('compressor-select-output-folder', defaultPath),
-  onCompressorProgress: (callback: (data: any) => void) => {
-    ipcRenderer.on('compressor-progress', (_, data) => callback(data));
-  },
-  onCompressorHardwareDetected: (callback: (data: any) => void) => {
-    ipcRenderer.on('compressor-hardware-detected', (_, data) => callback(data));
-  },
-  onCompressorStatsUpdate: (callback: (data: any) => void) => {
-    ipcRenderer.on('compressor-stats-update', (_, data) => callback(data));
-  },
-  onCompressorComplete: (callback: (data: any) => void) => {
-    ipcRenderer.on('compressor-complete', (_, data) => callback(data));
-  },
+  onCompressorProgress: (callback: (data: any) => void) => subscribe('compressor-progress', callback),
+  onCompressorHardwareDetected: (callback: (data: any) => void) => subscribe('compressor-hardware-detected', callback),
+  onCompressorStatsUpdate: (callback: (data: any) => void) => subscribe('compressor-stats-update', callback),
+  onCompressorComplete: (callback: (data: any) => void) => subscribe('compressor-complete', callback),
 
   // Agent Bridge + Review
   agentState: () => ipcRenderer.invoke('agent-state'),
@@ -290,22 +286,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
   agentOpenArtifact: (file: string) => ipcRenderer.invoke('agent-open-artifact', file),
   agentArtifactData: (file: string) => ipcRenderer.invoke('agent-artifact-data', file),
   agentJobList: () => ipcRenderer.invoke('agent-job-list'),
-  onAgentEvent: (callback: (data: any) => void) => {
-    const listener = (_: unknown, data: any) => callback(data);
-    ipcRenderer.on('agent-event', listener);
-    return () => ipcRenderer.removeListener('agent-event', listener);
-  },
+  onAgentEvent: (callback: (data: any) => void) => subscribe('agent-event', callback),
 
   // Event listeners
-  onConnectionChange: (callback: (data: any) => void) => {
-    ipcRenderer.on('connection-change', (_, data) => callback(data));
-  },
-  onSequenceInfo: (callback: (info: any) => void) => {
-    ipcRenderer.on('sequence-info', (_, info) => callback(info));
-  },
-  onProgress: (callback: (data: any) => void) => {
-    ipcRenderer.on('progress', (_, data) => callback(data));
-  },
+  onConnectionChange: (callback: (data: any) => void) => subscribe('connection-change', callback),
+  onSequenceInfo: (callback: (info: any) => void) => subscribe('sequence-info', callback),
+  onProgress: (callback: (data: any) => void) => subscribe('progress', callback),
   shortscutsState: () => ipcRenderer.invoke('shortscuts-state'),
   shortscutsSetCapturing: (value: boolean) => ipcRenderer.invoke('shortscuts-set-capturing', value),
   shortscutsSaveDeck: (deck: unknown) => ipcRenderer.invoke('shortscuts-save-deck', deck),
@@ -321,9 +307,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   shortscutsCapturePreset: () => ipcRenderer.invoke('shortscuts-capture-preset'),
   shortscutsOpenRemote: () => ipcRenderer.invoke('shortscuts-open-remote'),
   shortscutsCopyRemote: () => ipcRenderer.invoke('shortscuts-copy-remote'),
-  onShortsCutsState: (callback: (state: any) => void) => {
-    ipcRenderer.on('shortscuts-state', (_, state) => callback(state));
-  },
+  onShortsCutsState: (callback: (state: any) => void) => subscribe('shortscuts-state', callback),
   communityState: () => ipcRenderer.invoke('community-state'),
   communityConnect: () => ipcRenderer.invoke('community-connect'),
   communitySend: (body: string) => ipcRenderer.invoke('community-send', body),
@@ -335,49 +319,20 @@ contextBridge.exposeInMainWorld('electronAPI', {
   communityUnblock: (id: string) => ipcRenderer.invoke('community-unblock', id),
   communitySaveProfile: (input: { name?: string; avatar?: unknown }) => ipcRenderer.invoke('community-save-profile', input),
   communityOpenLink: (url: string) => ipcRenderer.invoke('community-open-link', url),
-  onCommunityProfiles: (callback: (profiles: any[]) => void) => {
-    ipcRenderer.on('community-profiles', (_, profiles) => callback(profiles));
-  },
-  onCommunityState: (callback: (state: any) => void) => {
-    ipcRenderer.on('community-state', (_, state) => callback(state));
-  },
-  onAutoCutResult: (callback: (result: any) => void) => {
-    ipcRenderer.on('autocut-result', (_, result) => callback(result));
-  },
-  onWebsiteConnectionChange: (callback: (data: any) => void) => {
-    ipcRenderer.on('website-connection-change', (_, data) => callback(data));
-  },
-  onWebsiteMessage: (callback: (data: any) => void) => {
-    ipcRenderer.on('website-message', (_, data) => callback(data));
-  },
-  onExportProgress: (callback: (data: any) => void) => {
-    ipcRenderer.on('export-progress', (_, data) => callback(data));
-  },
-  onShortsProgress: (callback: (data: { message: string }) => void) => {
-    ipcRenderer.on('shorts-progress', (_, data) => callback(data));
-  },
-  onAuthStateChange: (callback: (state: any) => void) => {
-    ipcRenderer.on('auth-state-change', (_, state) => callback(state));
-  },
-  onThemeSync: (callback: (data: { theme: string }) => void) => {
-    ipcRenderer.on('theme-sync', (_, data) => callback(data));
-  },
-  onPlatformInfo: (callback: (data: { isMac: boolean; isWindows: boolean; isExpanded: boolean }) => void) => {
-    ipcRenderer.on('platform-info', (_, data) => callback(data));
-  },
-  onCaptionModelProgress: (callback: (data: any) => void) => {
-    ipcRenderer.on('caption-model-progress', (_, data) => callback(data));
-  },
-  onCaptionProgress: (callback: (data: any) => void) => {
-    ipcRenderer.on('caption-progress', (_, data) => callback(data));
-  },
-  onUpdateStatus: (callback: (data: any) => void) => {
-    ipcRenderer.on('update-status', (_, data) => callback(data));
-  },
-
+  onCommunityProfiles: (callback: (profiles: any[]) => void) => subscribe('community-profiles', callback),
+  onCommunityState: (callback: (state: any) => void) => subscribe('community-state', callback),
+  onAutoCutResult: (callback: (result: any) => void) => subscribe('autocut-result', callback),
+  onWebsiteConnectionChange: (callback: (data: any) => void) => subscribe('website-connection-change', callback),
+  onWebsiteMessage: (callback: (data: any) => void) => subscribe('website-message', callback),
+  onExportProgress: (callback: (data: any) => void) => subscribe('export-progress', callback),
+  onShortsProgress: (callback: (data: { message: string }) => void) => subscribe('shorts-progress', callback),
+  onAuthStateChange: (callback: (state: any) => void) => subscribe('auth-state-change', callback),
+  onThemeSync: (callback: (data: { theme: string }) => void) => subscribe('theme-sync', callback),
+  onPlatformInfo: (callback: (data: { isMac: boolean; isWindows: boolean; isExpanded: boolean }) => void) => subscribe('platform-info', callback),
+  onCaptionModelProgress: (callback: (data: any) => void) => subscribe('caption-model-progress', callback),
+  onCaptionProgress: (callback: (data: any) => void) => subscribe('caption-progress', callback),
+  onUpdateStatus: (callback: (data: any) => void) => subscribe('update-status', callback),
 
   // Log streaming from main process
-  onLogMessage: (callback: (data: { level: string; message: string; timestamp: string }) => void) => {
-    ipcRenderer.on('log-message', (_, data) => callback(data));
-  }
+  onLogMessage: (callback: (data: { level: string; message: string; timestamp: string }) => void) => subscribe('log-message', callback)
 });

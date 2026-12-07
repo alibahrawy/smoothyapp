@@ -62,9 +62,10 @@ export class AudioLibrary {
     if (!this.watching || this.candidates.size >= 100) return false;
     const generation = this.generation;
     const names = await fs.readdir(this.watchFolder);
+    const nameSet = new Set(names);
     let changed = false;
     for (const name of names) {
-      if (this.baseline.has(name) || !/\.mp3$/i.test(name) || names.some(part => part === name + '.crdownload' || part === name + '.part' || part === name + '.download')) continue;
+      if (this.baseline.has(name) || !/\.mp3$/i.test(name) || nameSet.has(name + '.crdownload') || nameSet.has(name + '.part') || nameSet.has(name + '.download')) continue;
       const filePath = path.join(this.watchFolder, name);
       let stat;
       try { stat = await fs.lstat(filePath); } catch { continue; }

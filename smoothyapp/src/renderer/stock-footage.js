@@ -75,7 +75,20 @@ export function initStockFootage({ isConnected }) {
     document.querySelectorAll('.stock-result').forEach(card => card.classList.toggle('selected', card.dataset.videoId === String(video.id)));
     el('preview').scrollIntoView({ behavior: 'instant', block: 'start' }); update();
   }
+  let activeHoverVideo = null;
+  let activeHoverTimer = null;
+  function clearHoverPreview() {
+    if (activeHoverTimer) { clearTimeout(activeHoverTimer); activeHoverTimer = null; }
+    if (activeHoverVideo) {
+      activeHoverVideo.pause();
+      activeHoverVideo.removeAttribute('src');
+      activeHoverVideo.load();
+      activeHoverVideo.remove();
+      activeHoverVideo = null;
+    }
+  }
   function renderResults() {
+    clearHoverPreview();
     el('results').replaceChildren(...data.videos.map(video => {
       const card = document.createElement('article'); card.className = 'stock-result'; card.dataset.videoId = video.id;
       card.classList.toggle('selected', data.selected?.id === video.id);
@@ -86,16 +99,16 @@ export function initStockFootage({ isConnected }) {
       const time = document.createElement('span'); time.className = 'stock-duration'; time.textContent = duration(video.duration);
       button.append(img, play, time); button.addEventListener('click', () => preview(video));
       // Muted hover-scrub preview using the smallest available MP4 variant.
-      let hoverVideo = null;
-      let hoverTimer = null;
       const previewSource = (video.provider === 'nasa' && video.files.find(file => file.label === 'Small MP4'))
         || video.files.find(file => file.width && file.width * file.height <= 640 * 480)
         || video.files.find(file => file.width && file.width * file.height <= 1280 * 720)
         || video.files.at(-1);
       button.addEventListener('mouseenter', () => {
         if (!previewSource?.link || data.downloading) return;
-        hoverTimer = setTimeout(() => {
-          if (hoverVideo) return;
+        clearHoverPreview();
+        activeHoverTimer = setTimeout(() => {
+          activeHoverTimer = null;
+          if (!button.isConnected) return;
           const v = document.createElement('video');
           v.className = 'stock-thumb-video';
           v.src = previewSource.link;
@@ -103,23 +116,13 @@ export function initStockFootage({ isConnected }) {
           v.loop = true;
           v.playsInline = true;
           v.preload = 'metadata';
-          v.addEventListener('error', () => { v.remove(); if (hoverVideo === v) hoverVideo = null; });
-          hoverVideo = v;
+          v.addEventListener('error', () => { v.remove(); if (activeHoverVideo === v) activeHoverVideo = null; });
+          activeHoverVideo = v;
           button.append(v);
           void v.play().catch(() => {});
         }, 260);
       });
-      button.addEventListener('mouseleave', () => {
-        clearTimeout(hoverTimer);
-        hoverTimer = null;
-        if (hoverVideo) {
-          hoverVideo.pause();
-          hoverVideo.removeAttribute('src');
-          hoverVideo.load();
-          hoverVideo.remove();
-          hoverVideo = null;
-        }
-      });
+      button.addEventListener('mouseleave', clearHoverPreview);
       const info = document.createElement('div'); info.className = 'stock-result-info';
       const credit = document.createElement('a'); credit.className = 'link'; credit.href = video.url; credit.dataset.stockExternal = '';
       credit.textContent = `${video.title} ↗`;
@@ -202,7 +205,12 @@ export function initStockFootage({ isConnected }) {
   let popularShown = false;
   let settingsLoaded = false;
   const showPopular = () => { if (settingsLoaded && !popularShown && !data.videos.length && !el('query').value.trim()) { popularShown = true; runQueryOrPopular(); } };
-  document.querySelectorAll('.nav-item').forEach(nav => nav.addEventListener('click', () => { if (nav.dataset.tab !== 'stock') el('preview-video').pause(); else showPopular(); }));
+  const onStockTabChange = tab => {
+    if (tab !== 'stock') { clearHoverPreview(); el('preview-video').pause(); }
+    else showPopular();
+  };
+  document.querySelectorAll('.nav-item').forEach(nav => nav.addEventListener('click', () => onStockTabChange(nav.dataset.tab)));
+  window.addEventListener?.('smoothy:tab-change', event => onStockTabChange(event.detail?.tab));
   let previewTracked = false;
   el('preview-video').addEventListener('loadedmetadata', () => {
     const player = el('preview-video');

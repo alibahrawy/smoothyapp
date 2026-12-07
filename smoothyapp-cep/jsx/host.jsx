@@ -15,7 +15,7 @@ if (typeof JSON === 'undefined') {
       if (value === null) return 'null';
       if (typeof value === 'undefined') return 'null';
       if (typeof value === 'boolean') return value ? 'true' : 'false';
-      if (typeof value === 'number') return isNaN(value) ? 'null' : String(value);
+      if (typeof value === 'number') return !isFinite(value) ? 'null' : String(value);
       if (typeof value === 'string') return '"' + value.replace(/[\\"\x00-\x1f\x7f-\x9f]/g, function(c) {
         var m = { '\b': '\\b', '\t': '\\t', '\n': '\\n', '\f': '\\f', '\r': '\\r', '"': '\\"', '\\': '\\\\' };
         return m[c] || '\\u' + ('0000' + c.charCodeAt(0).toString(16)).slice(-4);
@@ -48,7 +48,15 @@ if (typeof JSON === 'undefined') {
   };
 }
 
-var SMOOTHY_CEP_HOST_VERSION = "20261124-caption-styles-v45";
+var SMOOTHY_CEP_HOST_VERSION = "20261201-premiere-mcp-v46";
+
+try {
+  var __smoothyJsxDir = (typeof $.global.SMOOTHY_CEP_JSX_DIR === "string" && $.global.SMOOTHY_CEP_JSX_DIR)
+    ? $.global.SMOOTHY_CEP_JSX_DIR
+    : new File($.fileName).parent.fsName;
+  var __smoothyMcpFile = new File(__smoothyJsxDir + "/premiere-mcp.jsx");
+  if (__smoothyMcpFile.exists) $.evalFile(__smoothyMcpFile.fsName);
+} catch (__mcpLoadErr) {}
 
 function getSmoothyCepHostVersion() {
   return SMOOTHY_CEP_HOST_VERSION;
@@ -3219,9 +3227,13 @@ function smoothyProCaptionFitToSequence(clip, seq) {
   if (Math.abs(scale - 100) < 0.001) return;
   for (var c = 0; c < clip.components.numItems; c++) {
     var component = clip.components[c];
-    if (component.displayName !== "Motion") continue;
+    if (component.matchName !== "AE.ADBE Motion" && component.displayName !== "Motion") continue;
     for (var p = 0; p < component.properties.numItems; p++) {
-      if (component.properties[p].displayName === "Scale") { component.properties[p].setValue(scale, false); return; }
+      var prop = component.properties[p];
+      if (prop.matchName === "AE.ADBE Scale" || prop.matchName === "ADBE Scale" || prop.displayName === "Scale") {
+        prop.setValue(scale, false);
+        return;
+      }
     }
   }
 }
@@ -3257,16 +3269,25 @@ function smoothyProCaptionWrite(param, kind, value, updateUI) {
 // starts at the template defaults, and its text renders independently), and
 // this skips re-reading the .mogrt that importMGT does per call. Returns null
 // when the copy cannot be confirmed so the caller falls back to importMGT.
-function smoothyProCaptionPlaceCopy(track, item, startTicks) {
+function smoothyProCaptionPlaceCopy(track, item, startTicks, frameTicks) {
   try {
     var before = track.clips.numItems;
     track.overwriteClip(item, startTicks);
     if (track.clips.numItems !== before + 1) return null;
+    var targetTicks = Number(startTicks);
+    var tolerance = Math.max(Number(frameTicks) || 0, Math.round(254016000000 / 24));
+    var best = null;
+    var bestDiff = tolerance + 1;
     for (var i = track.clips.numItems - 1; i >= 0; i--) {
       var candidate = track.clips[i];
-      if (String(candidate.start.ticks) !== startTicks) continue;
-      return candidate.getMGTComponent() ? candidate : null;
+      var diff = Math.abs(Number(candidate.start.ticks) - targetTicks);
+      if (diff > tolerance || diff >= bestDiff) continue;
+      if (candidate.getMGTComponent()) {
+        best = candidate;
+        bestDiff = diff;
+      }
     }
+    return best;
   } catch (ignored) {}
   return null;
 }
@@ -3336,7 +3357,7 @@ function smoothyImportProCaptions(payloadJSON) {
         // Copies are placed only after the last caption so their default
         // length never covers a caption already on the track.
         if (templateItem && Math.round(start * TICKS) >= trackEndTicks) {
-          clip = smoothyProCaptionPlaceCopy(track, templateItem, startTicks);
+          clip = smoothyProCaptionPlaceCopy(track, templateItem, startTicks, Number(seq.timebase) || 0);
           if (clip) copied++; else templateItem = null;
         }
         if (!clip) {

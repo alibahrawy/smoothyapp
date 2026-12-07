@@ -12,7 +12,7 @@ import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import sharp from 'sharp';
+import { loadSharp } from '../lazy-deps';
 import { clipEnd, projectDuration, type EditClip, type EditProject, type TextStyle } from './edit-project';
 
 export type RenderPreset = 'draft' | 'standard' | 'high';
@@ -105,6 +105,7 @@ export async function renderTextPng(clip: EditClip, width: number, height: numbe
   const body = lines.map((line, index) => `<text x="${width / 2}" y="${top + padY + Math.round(size * 0.95) + index * lineHeight}" text-anchor="middle" font-family="Helvetica Neue, Helvetica, Arial, sans-serif" font-weight="${style.bold === false ? 400 : 700}" font-size="${size}" fill="${color}"${shadow}>${xml(line)}</text>`).join('');
   const svg = `<svg width="${width}" height="${height}" xmlns="http://www.w3.org/2000/svg">${rect}${body}</svg>`;
   await fs.mkdir(dir, { recursive: true });
+  const sharp = await loadSharp();
   await sharp(Buffer.from(svg)).png().toFile(target);
   return target;
 }

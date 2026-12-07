@@ -206,7 +206,14 @@ export function createCommunityService(options: ServiceOptions) {
       if (!id || id.length > 80) continue;
       const name = typeof entry.name === 'string' && entry.name.trim() ? entry.name.trim().slice(0, 40) : null;
       const profile: CommunityProfile = { id, name, avatar: cleanAvatar(entry.avatar) };
+      if (profiles.has(id)) profiles.delete(id);
       profiles.set(id, profile);
+      while (profiles.size > 500) {
+        const oldest = profiles.keys().next().value;
+        if (!oldest) break;
+        profiles.delete(oldest);
+        requestedProfiles.delete(oldest);
+      }
       requestedProfiles.add(id);
       changed.push(profile);
       if (identity && id === identity.id && name && identity.guest) identity = { ...identity, name };
@@ -486,6 +493,9 @@ export function createCommunityService(options: ServiceOptions) {
     if (status === 'connecting' && connecting) {
       await connecting.catch(() => {});
       if ((status as CommunityStatus) === 'online') return snapshot();
+      if (socket && socket.readyState === WebSocket.OPEN && connectedToken === currentToken) {
+        return snapshot();
+      }
     }
 
     clearTimers();

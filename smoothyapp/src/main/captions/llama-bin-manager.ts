@@ -15,9 +15,13 @@ import { app } from 'electron';
 import path from 'path';
 import fs from 'fs';
 import { createHash } from 'crypto';
-import { execFileSync } from 'child_process';
+import { execFile, execFileSync } from 'child_process';
+import { promisify } from 'util';
 import { downloadFile, checkCancellation } from './download-file';
 import { decideCaptionBackend, type CaptionBackend } from './caption-engine';
+import { loadAdmZip } from '../lazy-deps';
+
+const execFileAsync = promisify(execFile);
 
 const BIN_VERSION = 'b11738';
 const BIN_RELEASE_BASE = `https://github.com/ggml-org/llama.cpp/releases/download/${BIN_VERSION}`;
@@ -79,13 +83,15 @@ export type LlamaProgressCallback = (progress: {
   total?: number;
 }) => void;
 
+let cachedHasNvidiaGpu: boolean | null = null;
 function hasNvidiaGpu(): boolean {
-  if (isMac) return false;
+  if (cachedHasNvidiaGpu !== null) return cachedHasNvidiaGpu;
+  if (isMac) return (cachedHasNvidiaGpu = false);
   try {
-    execFileSync('nvidia-smi', ['-L'], { stdio: 'ignore', timeout: 4_000 });
-    return true;
+    execFileSync('nvidia-smi', ['-L'], { stdio: 'ignore', timeout: 4_000, windowsHide: true });
+    return (cachedHasNvidiaGpu = true);
   } catch {
-    return false;
+    return (cachedHasNvidiaGpu = false);
   }
 }
 
@@ -177,23 +183,27 @@ function sha256File(filePath: string): Promise<string> {
   });
 }
 
-function extractArchive(archive: string, destination: string): void {
+async function extractArchive(archive: string, destination: string, signal?: AbortSignal): Promise<void> {
   fs.mkdirSync(destination, { recursive: true });
   if (archive.endsWith('.zip')) {
-    const escapedArchive = archive.replace(/'/g, "''");
-    const escapedDestination = destination.replace(/'/g, "''");
-    execFileSync(
-      'powershell.exe',
-      [
-        '-NoProfile',
-        '-Command',
-        `Expand-Archive -LiteralPath '${escapedArchive}' -DestinationPath '${escapedDestination}' -Force`
-      ],
-      { timeout: 600_000 }
-    );
+    const AdmZip = await loadAdmZip();
+    const root = path.resolve(destination);
+    const zip = new AdmZip(archive);
+    for (const entry of zip.getEntries()) {
+      const target = path.resolve(root, entry.entryName);
+      if (target !== root && !target.startsWith(root + path.sep)) {
+        throw new Error(`Refusing to extract archive entry outside destination: ${entry.entryName}`);
+      }
+      if (entry.isDirectory) {
+        fs.mkdirSync(target, { recursive: true });
+      } else {
+        fs.mkdirSync(path.dirname(target), { recursive: true });
+        fs.writeFileSync(target, entry.getData());
+      }
+    }
     return;
   }
-  execFileSync('tar', ['-xzf', archive, '-C', destination], { timeout: 600_000 });
+  await execFileAsync('tar', ['-xzf', archive, '-C', destination], { timeout: 600_000, windowsHide: true, signal });
 }
 
 async function ensureInstall(
@@ -253,7 +263,7 @@ async function ensureInstall(
     }
 
     checkCancellation(signal);
-    extractArchive(archivePath, installDir);
+    await extractArchive(archivePath, installDir, signal);
     fs.rmSync(archivePath, { force: true });
   }
 

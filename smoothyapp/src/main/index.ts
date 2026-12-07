@@ -22,6 +22,7 @@ import fs from 'fs';
 import os from 'os';
 import { execFileSync } from 'child_process';
 import { randomBytes } from 'crypto';
+import { loadAdmZip } from './lazy-deps';
 import {
   startNLEServers,
   stopNLEServers,
@@ -50,12 +51,17 @@ import {
 } from './nle-router';
 import {
   getConnectionStatus as getPremiereConnectionStatus,
+  getPremiereBridgeMode,
+  setPremiereBridgeMode,
+  getPremiereBridgeRuntimeStatus,
+  runPremiereCommand,
   setBridgeToken,
   getShortsCutsCatalog,
   applyShortsCut,
   captureShortsCutPreset,
   sendProCaptionsToPremiere,
-  importXMLToPremiere
+  importXMLToPremiere,
+  type PremiereBridgeMode
 } from './websocket-server';
 import { buildProCaptionPayload, freeProCaptionStyle, FREE_PRO_CAPTION_TEMPLATE, proCaptionTemplateOf, type ProCaptionStyle } from './captions/pro-captions';
 import { ensureCaptionFonts } from './captions/caption-fonts';
@@ -177,6 +183,11 @@ function swallowStdIOMaybeEpipe() {
 swallowStdIOMaybeEpipe();
 
 let mainWindow: BrowserWindow | null = null;
+function sendToRenderer(channel: string, ...args: unknown[]) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send(channel, ...args);
+  }
+}
 let resolveSourceIsPreparation=false;
 const isMac = process.platform === 'darwin';
 const isWindows = process.platform === 'win32';
@@ -209,13 +220,13 @@ const shortsCuts = createShortsCutsService({
   editor: () => getActiveNLE() || (getPremiereConnectionStatus() ? 'premiere' : 'none'),
   allowed: hasPro,
   track: trackTool,
-  onState: (state) => { if (mainWindow) mainWindow.webContents.send('shortscuts-state', state); },
+  onState: (state) => sendToRenderer('shortscuts-state', state),
 });
 const community = createCommunityService({
   store,
   track: trackTool,
-  onState: (state) => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('community-state', state); },
-  onProfiles: (profiles) => { if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('community-profiles', profiles); },
+  onState: (state) => sendToRenderer('community-state', state),
+  onProfiles: (profiles) => sendToRenderer('community-profiles', profiles),
 });
 const resolveHandoff = createResolveHandoff({
   directory: path.join(app.getPath('userData'), 'resolve-handoff'),
@@ -224,13 +235,13 @@ const resolveHandoff = createResolveHandoff({
     if (multicamRequestActive || captionsJobActive || shortsJobController || studioSourceService?.isBusy()) return false;
     loadResolveTimeline(file, source || 'script',!resolveSourceIsPreparation); return true;
   },
-  changed: status => mainWindow?.webContents.send('resolve-handoff-status', status)
+  changed: status => sendToRenderer('resolve-handoff-status', status)
 });
 const resolveReceive = createResolveReceiver({
   sourceScript:()=>sendToSmoothyScript(path.join(app.getPath('userData'),'resolve-handoff','timeline.xml')),
   scriptDirectory: resolveScriptDirectory(process.platform,app.getPath('appData'),os.homedir()),
   profiles: path.resolve(resolveScriptDirectory(process.platform,app.getPath('appData'),os.homedir()),'..','..','Profiles'),
-  changed: value=>mainWindow?.webContents.send('resolve-receive-status',value)
+  changed: value => sendToRenderer('resolve-receive-status', value)
 });
 configureResolveReceiver(job=>resolveReceive.send(job),()=>resolveReceive.isBusy());
 ipcMain.handle('resolve-receive-status',()=>resolveReceive.snapshot());
@@ -238,7 +249,16 @@ ipcMain.handle('resolve-receive-cancel',()=>resolveReceive.cancel());
 ipcMain.handle('resolve-receive-copy-command',()=>{const script=resolveReceive.snapshot().connectorPath;if(script)shell.showItemInFolder(script);return {success:!!script};});
 ipcMain.handle('resolve-receive-show-file',()=>{const file=resolveReceive.snapshot().file;if(file && fs.existsSync(file))shell.showItemInFolder(file);return {success:!!file};});
 ipcMain.handle('resolve-send-result',async()=>{const file=getResolveOutput();if(!file)return {success:false,error:'Export a Resolve timeline first.'};const result=await resolveReceive.send({kind:'timeline',file});if(result.success)trackTool('resolve_timeline_send');return result;});
-app.on('before-quit',()=>{ resolveReceive.close(); shortsCuts.dispose(); community.dispose(); });
+app.on('before-quit', () => {
+  resolveReceive.close();
+  resolveHandoff.close();
+  shortsCuts.dispose();
+  community.dispose();
+  disconnectFromWebsite();
+  try { videoCompressor.stop(); } catch {}
+  try { whisperService.cancelTranscription(); } catch {}
+  try { cancelAudioExtraction(); } catch {}
+});
 const appPreferences = createAppPreferences(store, () => mainWindow?.webContents.send('app-preferences-changed', appPreferences.snapshot()), trackTool);
 configureStudioPreference(() => appPreferences.snapshot().studioEnabled);
 // Light, Dark or Match system: nativeTheme drives prefers-color-scheme in the renderer,
@@ -759,6 +779,148 @@ function writeCepBridgeConfig(pluginDir: string, token: string): void {
   }
 }
 
+const UXP_PLUGIN_ID = 'com.smoothyedit.uxp.bridge';
+const UXP_PLUGIN_NAME = 'SmoothyEdit UXP';
+
+function getUxpPluginSource(): string {
+  const resourcePath = path.join(process.resourcesPath, 'uxp-plugin');
+  if (fs.existsSync(resourcePath)) return resourcePath;
+  return path.join(__dirname, '..', '..', '..', 'smoothyapp-uxp');
+}
+
+function getBundledUxpVersion(): string | null {
+  try {
+    const manifestPath = path.join(getUxpPluginSource(), 'manifest.json');
+    if (!fs.existsSync(manifestPath)) return null;
+    const parsed = JSON.parse(fs.readFileSync(manifestPath, 'utf-8'));
+    return typeof parsed?.version === 'string' ? parsed.version : '1.0.0';
+  } catch {
+    return null;
+  }
+}
+
+function getAdobeUxpRootPath(): string {
+  if (isMac) {
+    return path.join(app.getPath('home'), 'Library', 'Application Support', 'Adobe', 'UXP');
+  }
+  return path.join(process.env.APPDATA || '', 'Adobe', 'UXP');
+}
+
+function getUxpExternalPluginsPath(): string {
+  return path.join(getAdobeUxpRootPath(), 'Plugins', 'External');
+}
+
+function getUxpInstallPath(version = getBundledUxpVersion() || '1.0.0'): string {
+  return path.join(getUxpExternalPluginsPath(), `${UXP_PLUGIN_ID}_${version}`);
+}
+
+function getUxpPremierePluginInfoPath(): string {
+  return path.join(getAdobeUxpRootPath(), 'PluginsInfo', 'v1', 'premierepro.json');
+}
+
+function getUxpPackagePath(): string {
+  return path.join(getAdobeUxpRootPath(), 'Installers', 'SmoothyEdit-UXP.ccx');
+}
+
+function writeUxpBridgeConfig(pluginDir: string, token: string): void {
+  try {
+    if (!fs.existsSync(path.join(pluginDir, 'manifest.json'))) return;
+    const mogrtDir = path.join(getCepPluginSource(), 'mogrt');
+    fs.writeFileSync(
+      path.join(pluginDir, 'smoothy-config.json'),
+      JSON.stringify({ bridgeToken: token, mogrtDir }, null, 2),
+      'utf-8'
+    );
+  } catch (error) {
+    console.warn('[UXP] Failed to write bridge config:', error);
+  }
+}
+
+function writeUxpPremierePluginInfo(version: string): void {
+  const pluginInfoPath = getUxpPremierePluginInfoPath();
+  try {
+    fs.mkdirSync(path.dirname(pluginInfoPath), { recursive: true });
+    let data: { plugins: any[] } = { plugins: [] };
+    if (fs.existsSync(pluginInfoPath)) {
+      try {
+        data = JSON.parse(fs.readFileSync(pluginInfoPath, 'utf-8'));
+      } catch {
+        data = { plugins: [] };
+      }
+    }
+    const plugins = Array.isArray(data.plugins) ? data.plugins : [];
+    const filtered = plugins.filter((plugin) => plugin?.pluginId !== UXP_PLUGIN_ID);
+    filtered.push({
+      hostMinVersion: '25.6.0',
+      name: UXP_PLUGIN_NAME,
+      path: `$localPlugins/External/${UXP_PLUGIN_ID}_${version}`,
+      pluginId: UXP_PLUGIN_ID,
+      status: 'enabled',
+      type: 'uxp',
+      versionString: version
+    });
+    fs.writeFileSync(pluginInfoPath, JSON.stringify({ plugins: filtered }, null, 2), 'utf-8');
+  } catch (error) {
+    console.warn('[UXP] Could not write Premiere plugin info:', error);
+  }
+}
+
+function isUxpBridgeInstalled() {
+  const sourcePath = getUxpPluginSource();
+  const bundledVersion = getBundledUxpVersion() || '1.0.0';
+  const installPath = getUxpInstallPath(bundledVersion);
+  const manifestPath = path.join(installPath, 'manifest.json');
+  let installedVersion: string | null = null;
+  if (fs.existsSync(manifestPath)) {
+    try {
+      installedVersion = JSON.parse(fs.readFileSync(manifestPath, 'utf-8'))?.version || bundledVersion;
+    } catch {
+      installedVersion = bundledVersion;
+    }
+  }
+  return {
+    installed: fs.existsSync(manifestPath),
+    version: installedVersion,
+    bundledVersion,
+    sourcePath,
+    installPath,
+    packagePath: getUxpPackagePath()
+  };
+}
+
+async function installUxpBridge(): Promise<{ success: boolean; path?: string; packagePath?: string; version?: string; error?: string }> {
+  try {
+    const source = getUxpPluginSource();
+    if (!fs.existsSync(path.join(source, 'manifest.json'))) {
+      return { success: false, error: `Bundled UXP plugin not found at ${source}` };
+    }
+    const version = getBundledUxpVersion() || '1.0.0';
+    const dest = getUxpInstallPath(version);
+    fs.mkdirSync(getUxpExternalPluginsPath(), { recursive: true });
+    fs.rmSync(dest, { recursive: true, force: true });
+    copyDirSync(source, dest);
+    writeUxpBridgeConfig(dest, getOrCreateBridgeToken());
+    writeUxpPremierePluginInfo(version);
+
+    const packagePath = getUxpPackagePath();
+    try {
+      fs.mkdirSync(path.dirname(packagePath), { recursive: true });
+      const AdmZip = await loadAdmZip();
+      const zip = new AdmZip();
+      zip.addLocalFolder(dest);
+      zip.writeZip(packagePath);
+    } catch (zipErr) {
+      console.warn('[UXP] Could not write .ccx package:', zipErr);
+    }
+
+    console.log(`[UXP] Installed plugin ${version} to ${dest}`);
+    return { success: true, path: dest, packagePath, version };
+  } catch (error) {
+    console.error('[UXP] installUxpBridge failed:', error);
+    return { success: false, error: error instanceof Error ? error.message : 'Failed to install the Premiere UXP plugin' };
+  }
+}
+
 function clearSmoothyCepCaches() {
   const cacheRoots = isMac
     ? [path.join(app.getPath('home'), 'Library', 'Caches', 'CSXS', 'cep_cache')]
@@ -832,7 +994,17 @@ if (isWindows) {
   });
 }
 
+// Enforce single instance so Windows/Linux deep links (smoothyedit://) and
+// second launches focus and message the running window instead of colliding on :3456.
+const hasSingleInstanceLock = typeof app.requestSingleInstanceLock === 'function'
+  ? app.requestSingleInstanceLock()
+  : true;
+if (!hasSingleInstanceLock) {
+  app.quit();
+}
+
 app.whenReady().then(async () => {
+  if (!hasSingleInstanceLock) return;
   // Wikimedia Commons blocks Electron's default User-Agent on media hosts with HTTP 429;
   // send SmoothyEdit's descriptive User-Agent for thumbnail and video previews too.
   session.defaultSession.webRequest.onBeforeSendHeaders(
@@ -874,17 +1046,18 @@ app.whenReady().then(async () => {
     checkoutAccount = account;
     // A sign-in, upgrade or sign-out can change Pro access to ShortsCuts, Agent and Silence Retakes.
     shortsCuts.refreshEntitlement();
-    mainWindow?.webContents.send('pro-access-changed', { shortscutsUnlimited: hasPro(), agent: hasPro(), silenceRetakes: hasPro() });
   });
   // Re-verify the plan at launch and every 6 hours so upgrades and cancellations are picked up.
   const verifyPlan = () => { if (getAuthState().isLoggedIn) void refreshUserData().catch(() => {}); };
-  setTimeout(verifyPlan, 5_000);
+  setTimeout(verifyPlan, 5_000).unref();
   setInterval(verifyPlan, 6 * 60 * 60 * 1000).unref();
 
   // Authenticate the local Premiere bridge with a per-install secret before
   // the server starts accepting connections.
   const bridgeToken = getOrCreateBridgeToken();
   setBridgeToken(bridgeToken);
+  const savedBridgeMode: PremiereBridgeMode = store.get('premiereBridgeMode') === 'uxp' ? 'uxp' : 'cep';
+  setPremiereBridgeMode(savedBridgeMode);
 
   // Start the Premiere WebSocket server
   startNLEServers();
@@ -1016,6 +1189,7 @@ app.whenReady().then(async () => {
     window: () => mainWindow,
     trackTool,
     allowed: hasPro,
+    getAuthToken: getSessionToken,
     importXml: file => importXMLToPremiere(file),
     engines: {
       whisper: whisperEngineInfo,
@@ -1030,10 +1204,28 @@ app.whenReady().then(async () => {
       library: audioLibraryHandles
         ? createLibraryService({ archive: audioLibraryHandles.archive, library: audioLibraryHandles.library, stock: stockHandles.service, stockFolder: stockHandles.folder, trackTool, libraryChanged: audioLibraryHandles.notify })
         : null
+    },
+    premiere: {
+      getBridgeStatus: () => getPremiereBridgeRuntimeStatus(),
+      getActiveNLE,
+      runCommand: (command, params, timeoutMs) => runPremiereCommand(command, params, timeoutMs),
+      getShortsCutsDeck: () => shortsCuts.state(),
+      applyShortsCut: (cut) => applyShortsCut(cut),
+      listUserPresets: () => listPremierePresets(),
+      getUserPreset: (id) => getPremierePreset(id),
+      sendProCaptions: async (payload) => {
+        try {
+          ensureCaptionFonts(proCaptionTemplateOf({ template: (payload.template || 'box-highlight') as any }), path.join(getCepPluginSource(), 'fonts'));
+        } catch {}
+        return sendProCaptionsToPremiere(payload);
+      },
+      hasPro
     }
   });
 
   createWindow();
+  const coldDeepLink = process.argv.find((arg) => typeof arg === 'string' && arg.startsWith('smoothyedit://'));
+  if (coldDeepLink) handleDeepLink(coldDeepLink);
   shortsCuts.init();
 
   // Keep the Premiere Pro CEP panel in sync with the app. On macOS the panel
@@ -1063,7 +1255,13 @@ app.whenReady().then(async () => {
 
     // Make sure the installed panel can present the current bridge secret, even
     // when the panel itself did not need reinstalling.
-    if (process.env.SMOOTHY_RESOLVE_DEV !== '1') writeCepBridgeConfig(getInstalledPanelPath(), bridgeToken);
+    if (process.env.SMOOTHY_RESOLVE_DEV !== '1') {
+      writeCepBridgeConfig(getInstalledPanelPath(), bridgeToken);
+      const uxpStatus = isUxpBridgeInstalled();
+      if (uxpStatus.installed) {
+        writeUxpBridgeConfig(uxpStatus.installPath, bridgeToken);
+      }
+    }
   }
 
   autoUpdater.logger = {
@@ -1897,28 +2095,33 @@ ipcMain.handle('save-captions', async (_, { format, content, fileName }: {
   fileName?: string;
 }) => {
   try {
-    const { dialog } = await import('electron');
-    const fs = await import('fs');
-
     const extensions: Record<string, string[]> = {
       srt: ['srt'],
       vtt: ['vtt'],
       txt: ['txt']
     };
 
-    const result = await dialog.showSaveDialog(mainWindow!, {
+    const ext = extensions[format];
+    if (!ext) {
+      return { success: false, error: 'Unsupported caption format' };
+    }
+
+    const dialogOptions = {
       title: 'Save Captions',
       defaultPath: fileName || `captions.${format}`,
       filters: [
-        { name: `${format.toUpperCase()} File`, extensions: extensions[format] }
+        { name: `${format.toUpperCase()} File`, extensions: ext }
       ]
-    });
+    };
+    const result = mainWindow && !mainWindow.isDestroyed()
+      ? await dialog.showSaveDialog(mainWindow, dialogOptions)
+      : await dialog.showSaveDialog(dialogOptions);
 
     if (result.canceled || !result.filePath) {
       return { success: false, canceled: true };
     }
 
-    fs.writeFileSync(result.filePath, content, 'utf-8');
+    await fs.promises.writeFile(result.filePath, content, 'utf-8');
     trackTool('captions_export');
     return { success: true, path: result.filePath };
   } catch (error) {
@@ -2309,16 +2512,42 @@ ipcMain.handle('track-media-preview', (_, kind: unknown) => {
 // Premiere Bridge handlers
 ipcMain.handle('get-bridge-status', () => {
   const cepStatus = isBridgeInstalled();
+  const uxpStatus = isUxpBridgeInstalled();
   return {
+    mode: getPremiereBridgeMode(),
+    runtime: getPremiereBridgeRuntimeStatus(),
     installed: cepStatus.installed,
     path: cepStatus.path,
     version: getInstalledPanelVersion(),
     bundledVersion: getBundledPanelVersion(),
     cep: cepStatus,
+    uxp: uxpStatus,
     extensionsPath: getCepExtensionsPath(),
     defaultPath: getDefaultCepPath(),
     isCustomPath: !!store.get('cepExtensionsPath')
   };
+});
+
+ipcMain.handle('set-premiere-bridge-mode', (_event, mode: unknown) => {
+  const next: PremiereBridgeMode = mode === 'uxp' ? 'uxp' : 'cep';
+  store.set('premiereBridgeMode', next);
+  setPremiereBridgeMode(next);
+  return {
+    success: true,
+    mode: getPremiereBridgeMode(),
+    runtime: getPremiereBridgeRuntimeStatus()
+  };
+});
+
+ipcMain.handle('install-uxp-bridge', () => {
+  return installUxpBridge();
+});
+
+ipcMain.handle('open-uxp-folder', () => {
+  const status = isUxpBridgeInstalled();
+  const target = status.installed ? status.installPath : status.sourcePath;
+  shell.openPath(target);
+  return { success: true, path: target };
 });
 
 ipcMain.handle('install-bridge', () => {

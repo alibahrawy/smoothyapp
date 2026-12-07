@@ -10,13 +10,13 @@
  * control. See `docs/PROJECT-STATUS.md`.
  */
 
-import AdmZip from 'adm-zip';
 import { app } from 'electron';
 import path from 'path';
 import fs from 'fs';
 import { downloadFile, checkCancellation } from './download-file';
 import { createHash } from 'crypto';
 import { execFileSync } from 'child_process';
+import { loadAdmZip } from '../lazy-deps';
 
 export type WhisperVariant = 'cuda' | 'cpu' | 'metal';
 
@@ -97,12 +97,6 @@ function getVariantDir(variant: WhisperVariant): string {
   return path.join(getBinDir(), variant);
 }
 
-/** Expected CLI executable name inside the extracted variant folder. */
-function getExeName(): string {
-  const platform = isMac ? 'darwin' : isWindows ? 'win32' : 'linux';
-  return `whisper-cpp-${platform}-${process.arch === 'arm64' ? 'arm64' : 'x64'}-${'VARIANT'}`;
-}
-
 /** Find the whisper CLI executable in a directory (name varies by variant). */
 function findExe(dir: string, variant: WhisperVariant): string | null {
   if (!fs.existsSync(dir)) return null;
@@ -115,13 +109,15 @@ function findExe(dir: string, variant: WhisperVariant): string | null {
   return any ? path.join(dir, any) : null;
 }
 
+let cachedHasNvidiaGpu: boolean | null = null;
 function hasNvidiaGpu(): boolean {
-  if (isMac) return false;
+  if (cachedHasNvidiaGpu !== null) return cachedHasNvidiaGpu;
+  if (isMac) return (cachedHasNvidiaGpu = false);
   try {
     execFileSync('nvidia-smi', ['-L'], { stdio: 'ignore', timeout: 4000, windowsHide: true });
-    return true;
+    return (cachedHasNvidiaGpu = true);
   } catch {
-    return false;
+    return (cachedHasNvidiaGpu = false);
   }
 }
 
@@ -192,9 +188,10 @@ export type BinProgressCallback = (progress: {
   total?: number;
 }) => void;
 
-/** Extract a zip safely across Windows, macOS, and Linux using bundled adm-zip. */
-function extractZip(zipPath: string, destDir: string): void {
+/** Extract a zip safely across Windows, macOS, and Linux using lazy-loaded adm-zip. */
+async function extractZip(zipPath: string, destDir: string): Promise<void> {
   fs.mkdirSync(destDir, { recursive: true });
+  const AdmZip = await loadAdmZip();
   const zip = new AdmZip(zipPath);
   const root = path.resolve(destDir);
   for (const entry of zip.getEntries()) {
@@ -256,7 +253,7 @@ export async function ensureBinary(
       }
 
       checkCancellation(signal);
-      extractZip(zipPath, variantDir);
+      await extractZip(zipPath, variantDir);
       checkCancellation(signal);
       fs.rmSync(zipPath, { force: true });
 

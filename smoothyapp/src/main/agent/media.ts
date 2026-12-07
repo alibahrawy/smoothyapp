@@ -4,7 +4,37 @@ import path from 'node:path';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createHash } from 'node:crypto';
-import sharp from 'sharp';
+import type { OverlayOptions } from 'sharp';
+import { loadSharp } from '../lazy-deps';
+
+const MAX_FRAME_CACHE_FILES = 200;
+let framePruneCounter = 0;
+
+async function pruneFrameCache(cacheDir: string): Promise<void> {
+  if (++framePruneCounter % 25 !== 0) return;
+  try {
+    const names = await fs.readdir(cacheDir);
+    if (names.length <= MAX_FRAME_CACHE_FILES) return;
+    const entries = await Promise.all(
+      names.map(async name => {
+        const full = path.join(cacheDir, name);
+        try {
+          const st = await fs.stat(full);
+          return st.isFile() ? { full, mtimeMs: st.mtimeMs } : null;
+        } catch {
+          return null;
+        }
+      })
+    );
+    const files = entries.filter((item): item is { full: string; mtimeMs: number } => Boolean(item));
+    if (files.length <= MAX_FRAME_CACHE_FILES) return;
+    files.sort((a, b) => a.mtimeMs - b.mtimeMs);
+    const excess = files.slice(0, files.length - MAX_FRAME_CACHE_FILES);
+    await Promise.all(excess.map(item => fs.unlink(item.full).catch(() => {})));
+  } catch {
+    // Best-effort cache pruning.
+  }
+}
 
 const run = promisify(execFile);
 
@@ -186,6 +216,7 @@ export async function extractFrame(options: {
   } catch {
     cached = false;
   }
+  const sharp = await loadSharp();
   if (!cached || options.cache === false) {
     const kind = mediaKind(options.file);
     if (kind === 'image') {
@@ -205,6 +236,7 @@ export async function extractFrame(options: {
         '-y', target
       ], { maxBuffer: 8 * 1024 * 1024, timeout: 60_000, windowsHide: true });
     }
+    void pruneFrameCache(options.cacheDir);
   }
   const metadata = await sharp(target).metadata();
   return {
@@ -237,10 +269,13 @@ export async function contactSheet(options: {
   const canvasWidth = columns * cellWidth + (columns + 1) * gap;
   const canvasHeight = rows * (cellHeight + labelHeight) + (rows + 1) * gap;
   await fs.mkdir(options.cacheDir, { recursive: true });
-  const temp = await fs.mkdtemp(path.join(options.cacheDir, 'sheet-'));
-  try {
-    const layers: sharp.OverlayOptions[] = [];
-    for (let index = 0; index < times.length; index += 1) {
+  const sharp = await loadSharp();
+  const layers: OverlayOptions[] = new Array(times.length);
+  const concurrency = Math.min(4, times.length);
+  let cursor = 0;
+  await Promise.all(Array.from({ length: concurrency }, async () => {
+    while (cursor < times.length) {
+      const index = cursor++;
       const frame = await extractFrame({ ...options, time: times[index], width: cellWidth, cacheDir: options.cacheDir });
       const image = await sharp(frame.buffer)
         .resize(cellWidth, cellHeight, { fit: 'cover' })
@@ -248,34 +283,33 @@ export async function contactSheet(options: {
         .toBuffer();
       const column = index % columns;
       const row = Math.floor(index / columns);
-      layers.push({
+      layers[index] = {
         input: image,
         left: gap + column * (cellWidth + gap),
         top: gap + row * (cellHeight + labelHeight + gap)
-      });
+      };
     }
-    let labels = '';
-    for (let index = 0; index < times.length; index += 1) {
-      const column = index % columns;
-      const row = Math.floor(index / columns);
-      const x = gap + column * (cellWidth + gap) + 6;
-      const y = gap + row * (cellHeight + labelHeight + gap) + cellHeight + 16;
-      labels += `<text x="${x}" y="${y}" fill="#f5f3ec" font-family="Helvetica, Arial, sans-serif" font-size="13">${formatTimecode(times[index], options.fps || 30)}</text>`;
-    }
-    const labelLayer = Buffer.from(`<svg width="${canvasWidth}" height="${canvasHeight}" xmlns="http://www.w3.org/2000/svg">${labels}</svg>`);
-    const buffer = await sharp({
-      create: { width: canvasWidth, height: canvasHeight, channels: 3, background: { r: 20, g: 20, b: 20 } }
-    })
-      .composite([...layers, { input: labelLayer, left: 0, top: 0 }])
-      .jpeg({ quality: 86, mozjpeg: true })
-      .toBuffer();
-    const key = createHash('sha1').update(`${options.file}\0${times.join(',')}\0${cellWidth}`).digest('hex');
-    const target = path.join(options.cacheDir, `sheet-${key}.jpg`);
-    await fs.writeFile(target, buffer);
-    return { buffer, mime: 'image/jpeg', width: canvasWidth, height: canvasHeight, sourceTime: times[0], path: target, cached: false };
-  } finally {
-    await fs.rm(temp, { recursive: true, force: true }).catch(() => {});
+  }));
+  let labels = '';
+  for (let index = 0; index < times.length; index += 1) {
+    const column = index % columns;
+    const row = Math.floor(index / columns);
+    const x = gap + column * (cellWidth + gap) + 6;
+    const y = gap + row * (cellHeight + labelHeight + gap) + cellHeight + 16;
+    labels += `<text x="${x}" y="${y}" fill="#f5f3ec" font-family="Helvetica, Arial, sans-serif" font-size="13">${formatTimecode(times[index], options.fps || 30)}</text>`;
   }
+  const labelLayer = Buffer.from(`<svg width="${canvasWidth}" height="${canvasHeight}" xmlns="http://www.w3.org/2000/svg">${labels}</svg>`);
+  const buffer = await sharp({
+    create: { width: canvasWidth, height: canvasHeight, channels: 3, background: { r: 20, g: 20, b: 20 } }
+  })
+    .composite([...layers, { input: labelLayer, left: 0, top: 0 }])
+    .jpeg({ quality: 86, mozjpeg: true })
+    .toBuffer();
+  const key = createHash('sha1').update(`${options.file}\0${times.join(',')}\0${cellWidth}`).digest('hex');
+  const target = path.join(options.cacheDir, `sheet-${key}.jpg`);
+  await fs.writeFile(target, buffer);
+  void pruneFrameCache(options.cacheDir);
+  return { buffer, mime: 'image/jpeg', width: canvasWidth, height: canvasHeight, sourceTime: times[0], path: target, cached: false };
 }
 
 export function parseDataUrl(dataUrl: unknown): { buffer: Buffer; mime: string; extension: string } {

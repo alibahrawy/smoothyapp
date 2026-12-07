@@ -63,6 +63,7 @@ export class AudioFavorites {
     this.store.set('audioFavoritePending', this.pending);
     this.changed(); void this.sync(); return this.snapshot();
   }
+  private lastCacheJson = '';
   async refresh(force = false) {
     if (this.refreshing) return this.refreshing;
     if (!force && this.now() - this.fetchedAt < 60000) return;
@@ -71,7 +72,12 @@ export class AudioFavorites {
         const response = await this.request(`${this.endpoint}/api/audio/community`, { signal: AbortSignal.timeout(10000), credentials: 'omit', redirect: 'error' });
         if (!response.ok) throw new Error('Community data unavailable.');
         this.accept(await response.json()); this.online = true; this.fetchedAt = this.now();
-        this.store.set('audioCommunityCache', { counts: this.counts, staffPicks: this.staffPicks });
+        const nextCache = { counts: this.counts, staffPicks: this.staffPicks };
+        const nextJson = JSON.stringify(nextCache);
+        if (nextJson !== this.lastCacheJson) {
+          this.lastCacheJson = nextJson;
+          this.store.set('audioCommunityCache', nextCache);
+        }
       } catch { this.online = false; }
       this.changed();
     })().finally(() => { this.refreshing = undefined; });

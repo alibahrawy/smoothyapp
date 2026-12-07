@@ -38,6 +38,7 @@ export function validatePhotoReferences(value: unknown): string[] {
 export class PhotoService {
   private user: string | null = null;
   private photos = new Map<string, Photo>();
+  private byHistoryId = new Map<string, string>();
   private cache = new Map<string, Buffer>();
   private busy = false;
   private controller: AbortController | null = null;
@@ -45,7 +46,7 @@ export class PhotoService {
   constructor(private deps: PhotoDeps) {}
   private owner() {
     const user = this.deps.owner();
-    if (user !== this.user) { this.photos.clear(); this.cache.clear(); this.user = user; }
+    if (user !== this.user) { this.photos.clear(); this.byHistoryId.clear(); this.cache.clear(); this.user = user; }
     if (!user) throw new Error('Sign in to use AI Photos and shared image history.');
     return user;
   }
@@ -53,6 +54,17 @@ export class PhotoService {
     if (typeof input.imageUrl !== 'string' || !input.imageUrl) throw new Error('The server returned no image. Please retry.');
     const photo = { ...input, id: randomUUID() };
     this.photos.set(photo.id, photo);
+    if (photo.historyId) this.byHistoryId.set(photo.historyId, photo.id);
+    while (this.photos.size > 400) {
+      const oldest = this.photos.keys().next().value;
+      if (!oldest) break;
+      const removed = this.photos.get(oldest);
+      this.photos.delete(oldest);
+      this.cache.delete(oldest);
+      if (removed?.historyId && this.byHistoryId.get(removed.historyId) === oldest) {
+        this.byHistoryId.delete(removed.historyId);
+      }
+    }
     return this.publicPhoto(photo);
   }
   private publicPhoto({ imageUrl: _url, ...photo }: Photo) { return { ...photo, previewUrl: `smoothy-photo://image/${photo.id}` }; }
@@ -62,7 +74,7 @@ export class PhotoService {
     if (!photo) throw new Error('This image is no longer available. Reload image history.');
     return photo;
   }
-  reset() { this.cancel(); this.photos.clear(); this.cache.clear(); this.user = null; }
+  reset() { this.cancel(); this.photos.clear(); this.byHistoryId.clear(); this.cache.clear(); this.user = null; }
   async run(input: any) {
     const user = this.owner();
     if (this.busy) throw new Error('Wait for the current image action to finish.');
@@ -116,7 +128,8 @@ export class PhotoService {
     if (this.deps.owner() !== user) throw new Error('Your account changed. Reload history.');
     const items = Array.isArray(data.reactions) ? data.reactions : [];
     return { items: items.map((item: any) => {
-      const existing = [...this.photos.values()].find(photo => photo.historyId === item.id);
+      const existingId = item.id ? this.byHistoryId.get(item.id) : undefined;
+      const existing = existingId ? this.photos.get(existingId) : undefined;
       const photo = { label: item.reactionLabel || 'Image', imageUrl: item.imageUrl, prompt: item.prompt, model: item.model, aspectRatio: item.aspectRatio, historyId: item.id, createdAt: item.createdAt, isFavorite: Boolean(item.isFavorite) };
       if (existing) { Object.assign(existing, photo); return this.publicPhoto(existing); }
       return this.add(photo);
@@ -135,7 +148,9 @@ export class PhotoService {
     if (!photo.historyId) throw new Error('Reload image history to delete this image.');
     await this.deps.request(`/api/reactions/${encodeURIComponent(photo.historyId)}`, { method: 'DELETE' });
     if (this.deps.owner() !== user) throw new Error('Your account changed. Reload history.');
-    this.photos.delete(id); this.cache.delete(id); this.deps.track('photos_delete');
+    this.photos.delete(id); this.cache.delete(id);
+    if (photo.historyId && this.byHistoryId.get(photo.historyId) === id) this.byHistoryId.delete(photo.historyId);
+    this.deps.track('photos_delete');
   }
   async bytes(id: string) {
     const photo = this.photo(id), user = this.owner();

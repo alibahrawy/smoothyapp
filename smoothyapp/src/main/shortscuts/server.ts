@@ -294,6 +294,11 @@ export class ShortsCutsServer {
 
   private limited(bucket: Map<string, RateBucket>, address: string, limit: number): boolean {
     const now = Date.now();
+    if (bucket.size > 64) {
+      for (const [key, entry] of bucket) {
+        if (entry.resetAt < now) bucket.delete(key);
+      }
+    }
     const current = bucket.get(address);
     if (!current || current.resetAt < now) {
       bucket.set(address, { count: 1, resetAt: now + RATE_WINDOW_MS });

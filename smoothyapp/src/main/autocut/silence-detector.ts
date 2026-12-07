@@ -8,6 +8,9 @@ import { spawn } from 'child_process';
 import path from 'path';
 import os from 'os';
 import { getFFmpegPath } from '../ffmpeg-path';
+import { appendTail, calculateRMS, readWavFile } from './wav-utils';
+
+export { readWavFile };
 
 export interface SilenceSegment {
   start: number;
@@ -51,8 +54,8 @@ function runFFmpeg(args: string[], signal?: AbortSignal): Promise<{ stdout: stri
     let stdout = '';
     let stderr = '';
 
-    ffmpeg.stdout.on('data', (data) => { stdout += data.toString(); });
-    ffmpeg.stderr.on('data', (data) => { stderr += data.toString(); });
+    ffmpeg.stdout.on('data', (data) => { stdout = appendTail(stdout, data.toString()); });
+    ffmpeg.stderr.on('data', (data) => { stderr = appendTail(stderr, data.toString()); });
 
     ffmpeg.on('close', (code) => {
       signal?.removeEventListener('abort', abort);
@@ -111,59 +114,6 @@ export async function combineAudioTracks(inputPaths: string[], signal?: AbortSig
 
     return outputPath;
   } catch (error) { cleanupTempFile(outputPath); throw error; }
-}
-
-export function readWavFile(filePath: string): Int16Array {
-  const buffer = fs.readFileSync(filePath);
-
-  const riff = buffer.toString('ascii', 0, 4);
-  if (riff !== 'RIFF') {
-    throw new Error('Not a valid WAV file');
-  }
-
-  let dataOffset = 12;
-  while (dataOffset < buffer.length - 8) {
-    const chunkId = buffer.toString('ascii', dataOffset, dataOffset + 4);
-    const chunkSize = buffer.readUInt32LE(dataOffset + 4);
-
-    if (chunkId === 'data') {
-      dataOffset += 8;
-      break;
-    }
-    dataOffset += 8 + chunkSize;
-  }
-
-  const dataLength = Math.floor((buffer.length - dataOffset) / 2);
-  const samples = new Int16Array(dataLength);
-
-  for (let i = 0; i < dataLength; i++) {
-    samples[i] = buffer.readInt16LE(dataOffset + i * 2);
-  }
-
-  return samples;
-}
-
-function calculateRMS(samples: Int16Array, start: number, length: number): number {
-  let sum = 0;
-  const end = Math.min(start + length, samples.length);
-  const count = end - start;
-
-  if (count <= 0) return 0;
-
-  for (let i = start; i < end; i++) {
-    const normalized = samples[i] / 32768;
-    sum += normalized * normalized;
-  }
-
-  return Math.sqrt(sum / count);
-}
-
-/**
- * Convert RMS to dB
- */
-function rmsToDb(rms: number): number {
-  if (rms <= 0) return -100;
-  return 20 * Math.log10(rms);
 }
 
 /**

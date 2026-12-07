@@ -5,7 +5,8 @@
 
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import sharp from 'sharp';
+import type { OverlayOptions } from 'sharp';
+import { loadSharp } from '../lazy-deps';
 import {
   EditOpError,
   PROJECT_LAYOUT,
@@ -103,6 +104,7 @@ export class EditEngine {
       if (kind === 'image') {
         // Oversized photos caused render glitches: keep a copy at most 3840 px wide; the original is untouched.
         const max = this.deps.maxImageWidth || MAX_IMAGE_WIDTH;
+        const sharp = await loadSharp();
         const meta = await sharp(file).metadata().catch(() => null);
         if (meta?.width && meta.width > max) {
           const dir = next.folder ? path.join(next.folder, 'Media', 'Photos') : path.join(this.deps.root, next.id, 'media');
@@ -428,6 +430,7 @@ export class EditEngine {
     const width = Math.max(160, Math.min(1920, Math.round(Number(input?.width) || 960)));
     const time = Math.max(0, Number(input?.time) || 0);
     const buffer = await this.frameBuffer(project, time, width);
+    const sharp = await loadSharp();
     const meta = await sharp(buffer).metadata();
     this.deps.trackTool?.('agent_edit_preview');
     return ok({ action: 'frame', time, timecode: formatTimecode(time, project.fps), width: meta.width, height: meta.height }, `data:image/jpeg;base64,${buffer.toString('base64')}`);
@@ -450,7 +453,8 @@ export class EditEngine {
     const rows = Math.ceil(times.length / columns);
     const gap = 8;
     const label = 22;
-    const layers: sharp.OverlayOptions[] = [];
+    const sharp = await loadSharp();
+    const layers: OverlayOptions[] = [];
     let text = '';
     for (let i = 0; i < times.length; i += 1) {
       const buffer = await this.frameBuffer(project, times[i], cell);

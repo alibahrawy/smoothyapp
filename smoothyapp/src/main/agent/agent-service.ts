@@ -14,7 +14,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import sharp from 'sharp';
+import { loadSharp } from '../lazy-deps';
 import type { LocalAudioService } from '../local-audio-service';
 import { getShortsCutsCatalog } from '../websocket-server';
 import {
@@ -53,6 +53,8 @@ import { AnalysisEngine, type ModelInstaller } from './analysis';
 import { CutEngine } from './cut';
 import { NleEngine } from './nle';
 import { VisionEngine } from './vision';
+import { HumanEditingRulesStore } from './human-editing-rules';
+import { PremiereMcpEngine, type PremiereBridgeDeps } from './premiere-mcp';
 import { normalizeClip } from './cut';
 import { downloadPhoto, searchCommonsPhotos, type Fetcher } from './photos';
 import { uniquePath } from './edit-tools';
@@ -107,6 +109,12 @@ export type AgentServiceDeps = {
   fetcher?: Fetcher;
   /** Whether the system temp folder is writable without approval. Default true; tests turn it off. */
   tempWritable?: boolean;
+  /** Live Premiere Pro bridge (CEP or UXP) and ShortsCuts/preset access. */
+  premiere?: PremiereBridgeDeps | null;
+  /** Session bearer token for authenticated Smoothy Pro API requests. */
+  getAuthToken?: () => string | null;
+  /** Smoothy web API base URL (defaults to https://smoothyedit.com). */
+  apiBaseUrl?: string;
 };
 
 type Activity = {
@@ -139,7 +147,7 @@ type PendingApproval = {
 };
 
 /** Approvals the editor may grant for the rest of the session instead of per call. */
-const SESSION_APPROVALS = new Set(['smoothy_render.export', 'smoothy_library.add', 'smoothy_engine.write', 'smoothy_edit.folder', 'smoothy_analyze.install', 'smoothy_nle.import']);
+const SESSION_APPROVALS = new Set(['smoothy_render.export', 'smoothy_library.add', 'smoothy_engine.write', 'smoothy_edit.folder', 'smoothy_analyze.install', 'smoothy_nle.import', 'smoothy_premiere.edit']);
 
 const schema = (properties: Record<string, unknown> = {}, required: string[] = []): Record<string, unknown> => ({
   type: 'object',
@@ -162,11 +170,11 @@ const AGENT_TOOLS: AgentToolDefinition[] = [
   },
   {
     name: 'smoothy_help',
-    description: 'Discover Smoothy capabilities. Pass a tool name for its arguments, skill=true for the playbook, or topic for focused notes loaded on demand: engine (running ffmpeg/whisper), gotchas (known pitfalls), workflow-longform, premiere, audio.',
+    description: 'Discover Smoothy capabilities. Pass a tool name for its arguments, skill=true for the playbook, or topic for focused notes loaded on demand: human-editing (Smoothy Pro Premiere editing workflow rules), engine (running ffmpeg/whisper), gotchas (known pitfalls), workflow-longform, premiere, audio.',
     inputSchema: schema({
       tool: string('Tool name, for example smoothy_media.'),
       skill: boolean('Return the complete agent skill/playbook.'),
-      topic: { type: 'string', enum: ['engine', 'gotchas', 'workflow-longform', 'premiere', 'audio'], description: 'Help topic.' }
+      topic: { type: 'string', enum: ['human-editing', 'engine', 'gotchas', 'workflow-longform', 'premiere', 'audio'], description: 'Help topic.' }
     }),
     annotations: { title: 'Smoothy help', readOnlyHint: true, openWorldHint: false }
   },
@@ -402,7 +410,7 @@ const AGENT_TOOLS: AgentToolDefinition[] = [
   },
   {
     name: 'smoothy_nle',
-    description: 'Round-trip with Premiere. export_xml {name?, markers?, pack?}: the open smoothy_edit project → FCP7 XML in Edit/ as "<name> (vN)" (never overwrites), at the project frame rate, with calibrated Basic Motion (scale 200×zoom for 1920 in 3840, eye-anchored center), regions as Crop on the original file, upper tracks packed, chapters as markers. import_xml {xml?}: checks no media is offline, the editor approves, then it becomes a new sequence (earlier versions untouched). live_diff {version?, apply?}: reads the editor\'s live sequence and diffs it with your last export (trims, removed, added, splits, order, J/L cuts); writes their cut as a clip list; apply:true rebuilds the headless edit from it after a snapshot. Open the editor\'s sequence in Premiere first.',
+    description: 'Headless XML round-trip with Premiere. export_xml {name?, markers?, pack?}: the open smoothy_edit project → FCP7 XML in Edit/ as "<name> (vN)" (never overwrites), at the project frame rate, with calibrated Basic Motion (scale 200×zoom for 1920 in 3840, eye-anchored center), regions as Crop on the original file, upper tracks packed, chapters as markers. import_xml {xml?}: checks no media is offline, the editor approves, then it becomes a new sequence (earlier versions untouched). live_diff {version?, apply?}: reads the editor\'s live sequence and diffs it with your last export (trims, removed, added, splits, order, J/L cuts); writes their cut as a clip list; apply:true rebuilds the headless edit from it after a snapshot. Open the editor\'s sequence in Premiere first. When Premiere is connected, prefer smoothy_premiere + smoothy_shortscuts to edit in place like a human.',
     inputSchema: schema({
       action: { type: 'string', enum: ['export_xml', 'import_xml', 'live_diff'], description: 'export_xml | import_xml | live_diff' },
       name: string('Sequence base name. Default: the project name.'),
@@ -418,6 +426,88 @@ const AGENT_TOOLS: AgentToolDefinition[] = [
     annotations: { title: 'Premiere round-trip', readOnlyHint: false, destructiveHint: false, openWorldHint: false }
   },
   {
+    name: 'smoothy_premiere',
+    description: 'Edit directly inside live Premiere Pro (via the active UXP or CEP bridge) like a human editor instead of importing chopped clips. Read-only: status, project_inspect, sequence_inspect {includeEffects?}, effects_list, frame_export {timeSec, width?}. Mutating (editor approves, session-grantable): sequence_duplicate {name?}, sequence_open {id|name}, project_organize {createBins?, importFiles?}, place_master {path, at?, videoTrack?, audioTrack?}, cut_in_place {removeRanges?, keepRanges?, razorAt?, clips?, path?, mode?:"ripple"|"lift"|"disable", backup?}, trim_roll {edits:[{trackType?, trackIndex?, clipIndex?|atTime?, startSec?, endSec?, inDeltaSec?, outDeltaSec?}]}, clip_ops {ops:[{op:"enable"|"disable"|"delete"|"select"|"rename", targets?, ripple?, name?}]}, transitions {transition?, trackType?, targets?, range?, edge?:"start"|"end"|"both", durationSec?}, adjustment_layer {start?, end?, spans?, trackIndex?, transform?:{scale?, position?, anchor?, rotation?, opacity?, shutterAngle?, eyeAnchor?:[ex,ey], keyframes?}, effects?}, effects {targets?, trackType?, effect?, matchName?, properties?, effects?}, audio_duck {musicTrack?, dialogueTrack?, baseDb?, duckDb?, fadeSec?, windows?}, captions_animated {captions:[{startTime,endTime,text,words?}], style?}, playhead {timeSec?}, history {action:"undo"|"redo"}. Read smoothy_help topic "human-editing" first.',
+    inputSchema: schema({
+      action: {
+        type: 'string',
+        enum: [
+          'status', 'project_inspect', 'sequence_inspect', 'effects_list', 'frame_export',
+          'sequence_duplicate', 'sequence_open', 'project_organize', 'place_master',
+          'cut_in_place', 'trim_roll', 'clip_ops', 'transitions',
+          'adjustment_layer', 'effects', 'audio_duck', 'captions_animated',
+          'playhead', 'history'
+        ],
+        description: 'Premiere Pro action.'
+      },
+      includeEffects: boolean('sequence_inspect: include effect stacks on clips.'),
+      timeSec: number('frame_export / playhead: timeline seconds.'),
+      width: number('frame_export: preview width in pixels. Default 960.'),
+      name: string('sequence_duplicate / sequence_open: sequence name.'),
+      id: string('sequence_open: sequence id.'),
+      createBins: { type: 'array', items: { type: 'string' }, description: 'project_organize: bins to create.' },
+      importFiles: { type: 'object', description: 'project_organize: {paths, bin?, allowDuplicate?}.' },
+      path: string('place_master / cut_in_place: master media path.'),
+      at: number('place_master: timeline seconds.'),
+      videoTrack: number('Zero-based video track index.'),
+      audioTrack: number('Zero-based audio track index.'),
+      removeRanges: { type: 'array', items: { type: 'object' }, description: 'cut_in_place: [{start, end}] timeline spans to remove descending.' },
+      keepRanges: { type: 'array', items: { type: 'object' }, description: 'cut_in_place: [{srcIn, srcOut, name?, jCutSec?, lCutSec?}] placed on a single master item.' },
+      razorAt: { type: 'array', items: { type: 'number' }, description: 'cut_in_place: timeline seconds to razor.' },
+      clips: { description: 'cut_in_place: clips.json path or clip array from smoothy_cut cut_phrases.' },
+      mode: { type: 'string', enum: ['ripple', 'lift', 'disable'], description: 'cut_in_place removal mode. Default ripple.' },
+      backup: boolean('cut_in_place: duplicate sequence first as backup. Default true.'),
+      edits: { type: 'array', items: { type: 'object' }, description: 'trim_roll edits.' },
+      ops: { type: 'array', items: { type: 'object' }, description: 'clip_ops actions.' },
+      targets: { type: 'array', items: { type: 'object' }, description: 'Target clips: [{trackType?, trackIndex, clipIndex?|atTime?|nodeId?}].' },
+      trackType: { type: 'string', enum: ['video', 'audio'], description: 'Track kind for transitions/effects.' },
+      transition: string('Transition name (e.g. Cross Dissolve, Constant Power).'),
+      range: { type: 'object', description: 'transitions: {trackIndex, from?, to?}.' },
+      edge: { type: 'string', enum: ['start', 'end', 'both'], description: 'Transition edge.' },
+      durationSec: number('Transition duration in seconds.'),
+      start: number('adjustment_layer: span start in seconds.'),
+      end: number('adjustment_layer: span end in seconds.'),
+      spans: { type: 'array', items: { type: 'object' }, description: 'adjustment_layer: [{start, end, trackIndex?, transform?, effects?}].' },
+      trackIndex: number('Target track index.'),
+      transform: { type: 'object', description: 'adjustment_layer: Transform (AE.ADBE Geometry2) settings & eyeAnchor.' },
+      effects: { type: 'array', items: { type: 'object' }, description: 'Effect list [{name|matchName, properties?}].' },
+      effect: string('Single effect name or matchName.'),
+      matchName: string('Single effect matchName.'),
+      properties: { type: 'array', items: { type: 'object' }, description: 'Effect parameters [{name, value?, keyframes?}].' },
+      musicTrack: number('audio_duck: music audio track index. Default 1 (A2).'),
+      dialogueTrack: number('audio_duck: dialogue audio track index. Default 0 (A1).'),
+      baseDb: number('audio_duck: un-ducked dB. Default -14.'),
+      duckDb: number('audio_duck: ducked dB under speech. Default -26.'),
+      fadeSec: number('audio_duck: ramp duration in seconds. Default 0.35.'),
+      windows: { type: 'array', items: { type: 'object' }, description: 'audio_duck: explicit [{from, to}] speech windows.' },
+      captions: { type: 'array', items: { type: 'object' }, description: 'captions_animated: [{startTime, endTime, text, words?}].' },
+      style: { type: 'object', description: 'captions_animated: MOGRT template & style overrides.' },
+      detail: DETAIL
+    }, ['action']),
+    annotations: { title: 'Premiere live editor', readOnlyHint: false, destructiveHint: false, openWorldHint: false }
+  },
+  {
+    name: 'smoothy_shortscuts',
+    description: 'Inspect and apply the human editor\'s Smoothy ShortsCuts deck keys, Premiere .prfpset user presets, Adjustment Layers, Motion-to-Transform, transitions, and effects inside Premiere Pro.',
+    inputSchema: schema({
+      action: { type: 'string', enum: ['list', 'inspect_preset', 'apply'], description: 'list | inspect_preset | apply' },
+      query: string('list: optional filter text.'),
+      id: string('Deck item id or Premiere preset id.'),
+      label: string('apply: ShortsCut deck key label.'),
+      premierePresetId: string('apply: Premiere .prfpset preset id.'),
+      presetName: string('apply / inspect_preset: Premiere .prfpset preset name.'),
+      name: string('inspect_preset: preset or ShortsCut name.'),
+      kind: { type: 'string', enum: ['video-effect', 'audio-effect', 'video-transition', 'audio-transition', 'preset', 'unnest', 'motion-to-transform', 'adjustment-layer'], description: 'apply: inline ShortsCut kind.' },
+      target: string('apply: effect or transition name.'),
+      edge: { type: 'string', enum: ['start', 'end', 'both'], description: 'apply: transition edge.' },
+      duration: number('apply: transition or adjustment layer duration in seconds.'),
+      preset: { type: 'object', description: 'apply: inline preset component payload.' },
+      targets: { type: 'array', items: { type: 'object' }, description: 'apply: target clips to select before applying.' },
+      adjustmentSpan: { type: 'object', description: 'apply: {start, end, trackIndex?} — place an Adjustment Layer over this span first, then apply the ShortsCut/preset onto it.' }
+    }, ['action']),
+    annotations: { title: 'ShortsCuts & presets', readOnlyHint: false, destructiveHint: false, openWorldHint: false }
+  },
+  {
     name: 'smoothy_jobs',
     description: 'Check, wait for, or cancel a long-running Smoothy job started by another tool. Running jobs report progress and etaSeconds: wait about that long instead of polling.',
     inputSchema: schema({
@@ -429,7 +519,7 @@ const AGENT_TOOLS: AgentToolDefinition[] = [
   }
 ];
 
-function skillMarkdown(): string {
+function skillMarkdown(rulesMarkdown?: string): string {
   const lines = [
     '# Smoothy Agent Bridge',
     '',
@@ -441,11 +531,11 @@ function skillMarkdown(): string {
     '',
     '1. Call `smoothy_status` first. It tells you the app version, editor connection, sequence and the engines (ffmpeg/ffprobe/whisper-cli paths, versions, encoders, filters, whisper models, SFX folder).',
     '1a. Word timings, envelopes, loudness and shot cuts come from `smoothy_analyze` (transcribe_words gives DTW words in source seconds with fillers flagged). If it reports E_MODEL_MISSING, call install_model "small.en".',
-    '1b. Need a custom filter graph, probe or transcript? Use `smoothy_engine` with the bundled ffmpeg, ffprobe or whisper-cli. Do not install media tools. Read `smoothy_help` topic "engine" once; topics "gotchas", "workflow-longform", "premiere" and "audio" hold known pitfalls and recipes.',
+    '1b. Need a custom filter graph, probe or transcript? Use `smoothy_engine` with the bundled ffmpeg, ffprobe or whisper-cli. Do not install media tools. Read `smoothy_help` topic "engine" once; topics "human-editing", "gotchas", "workflow-longform", "premiere" and "audio" hold known pitfalls and recipes.',
     '1c. Cut by phrase with `smoothy_cut`: cut_phrases (rows of near/from/to phrases → clips snapped into silence), then verify_edit, fix, repeat; captions and chapters from the same clips. See topic "workflow-longform".',
-    '1d. Hand off to Premiere with `smoothy_nle`: export_xml (versioned, never overwrites), import_xml (new sequence), and before every new version live_diff so you start from the editor\'s cut. Read topic "premiere".',
-    '2. Read the sequence with `smoothy_project` before proposing a cut. Use clip refs and source ranges; do not guess timing.',
-    '3. Use `smoothy_media` for preview frames and contact sheets. Never dump raw logs or base64 media into the conversation.',
+    '1d. When Premiere Pro is connected, edit **in place** like a human using `smoothy_premiere` + `smoothy_shortscuts` (read `smoothy_help` topic "human-editing" and `smoothy://rules/human-editing` first — never import pre-chopped individual clip files). Reserve `smoothy_nle` (export_xml/import_xml/live_diff) for headless builds.',
+    '2. Read the sequence with `smoothy_project` or `smoothy_premiere` (`sequence_inspect`) before proposing a cut. Use clip refs and source ranges; do not guess timing.',
+    '3. Use `smoothy_media` (or `smoothy_premiere` `frame_export` for rendered Premiere frames) for previews. Never dump raw logs or base64 media into the conversation.',
     '4. Removing noise is hard when you cannot hear: call `smoothy_audio` action "diagnose" first to measure noise floor, speech level, SNR and rumble (works immediately with bundled ffmpeg). Then run `smoothy_audio` action "denoise" for direct neural noise removal (no music split!), "separate" to split voice & music, or "isolate" to strip both music and noise. Check the returned before/after metrics (noiseReductionDb, speechDeltaDb, snrGainDb), use from/to to test a short slice first, adjust strength (0.7–1.0) or voiceChain:true, and pass apply:true to swap cleaned audio directly onto your headless edit project. If it returns E_MODEL_MISSING, call smoothy_audio action "setup" (the person approves the one-time download).',
     '5. The editor leaves timecoded notes for you in the app. Read them with `smoothy_review` action "list" (or "wait" for new ones), fix what each note asks, then reply on that note with what you changed. You do not write notes and you do not mark them fixed; the editor does. When working headless, point the app preview at the file with action "preview" {path,time,name}.',
     '6. Marker edits are mutating and require approval in the Smoothy window. Never assume they ran.',
@@ -460,6 +550,9 @@ function skillMarkdown(): string {
   ];
   for (const tool of AGENT_TOOLS) lines.push(`- \`${tool.name}\` — ${tool.description}`);
   lines.push('', '## Typical review loop', '', '1. list the editor\'s open notes', '2. inspect the sequence and pull 3–6 frames around each timecode', '3. make the fix on a copy, never the original timeline', '4. reply on the note with what you changed', '5. wait for new notes or a reply', '');
+  if (rulesMarkdown && rulesMarkdown.trim()) {
+    lines.push('---', '', rulesMarkdown.trim(), '');
+  }
   return lines.join('\n');
 }
 
@@ -478,6 +571,8 @@ class AgentService {
   private readonly analysis: AnalysisEngine;
   private readonly cut: CutEngine;
   private readonly nle: NleEngine;
+  private readonly rules: HumanEditingRulesStore;
+  private readonly premiere: PremiereMcpEngine;
   private readonly jobs = new Map<string, PendingJob>();
   private readonly approvals = new Map<string, PendingApproval>();
   private readonly activity: Activity[] = [];
@@ -609,6 +704,20 @@ class AgentService {
       requestApproval: (tool, args) => this.requestApproval(tool, args),
       trackTool: id => deps.trackTool?.(id)
     });
+    this.rules = new HumanEditingRulesStore(this.agentDir, {
+      apiBaseUrl: deps.apiBaseUrl,
+      getAuthToken: deps.getAuthToken,
+      allowed: deps.allowed,
+      fetcher: deps.fetcher as any
+    });
+    this.premiere = new PremiereMcpEngine({
+      premiere: deps.premiere || null,
+      readRoots: () => this.readRoots(),
+      within,
+      requestApproval: (tool, args) => this.requestApproval(tool, args),
+      trackTool: id => deps.trackTool?.(id),
+      getSequenceInfo: () => deps.getSequenceInfo()
+    });
     this.token = String(deps.store.get('agent.token') || '') || randomBytes(32).toString('hex');
     if (deps.store.get('agent.token') !== this.token) deps.store.set('agent.token', this.token);
     this.enabled = deps.store.get('agent.enabled', true) !== false;
@@ -616,6 +725,7 @@ class AgentService {
   }
 
   async start(): Promise<void> {
+    await this.rules.purgeLegacyFile();
     await this.review.load();
     installPreviewProtocol(this.deps.userData);
     if (!this.enabled || this.server) return;
@@ -914,7 +1024,9 @@ class AgentService {
       let result = await this.dispatch(tool.name, input, source);
       const ms = Date.now() - started;
       if (source !== 'ui') this.logActivity(name, Boolean(result.ok), ms, source, result.ok ? this.summary(name, result.data) : result.error?.code || 'error');
-      if (source !== 'ui' && result.ok) this.countSession(session || source, name);
+      if (source !== 'ui' && result.ok && !(name === 'smoothy_premiere' && input?.action === 'status')) {
+        this.countSession(session || source, name);
+      }
       if (source !== 'ui' && result.ok && name !== 'smoothy_help' && result.data !== undefined) {
         // Keep the agent's context small: big results become a preview plus a file.
         const compact = await compactData(result.data, { limit: input.detail === true ? DETAIL_LIMIT : RESULT_LIMIT, dir: this.resultsDir, name }).catch(() => null);
@@ -960,6 +1072,8 @@ class AgentService {
     if (name === 'smoothy_library') return `${data?.action || 'library'} ${data?.count ?? data?.jobId ?? ''}`.trim();
     if (name === 'smoothy_jobs') return `${data?.action || 'job'} ${data?.job?.status || ''}`.trim();
     if (name === 'smoothy_nle') return `${data?.action || 'nle'} ${data?.sequenceName || data?.liveSequence || ''}`.trim();
+    if (name === 'smoothy_premiere') return `${data?.sequenceName || data?.name || data?.mode || 'premiere'}`.trim();
+    if (name === 'smoothy_shortscuts') return `${data?.message || (data?.deck?.length ?? 'shortscuts')}`.trim();
     if (name === 'smoothy_cut') return `${data?.action || 'cut'} ${data?.clips ?? data?.similarity ?? data?.cues ?? data?.count ?? data?.status ?? ''}`.trim();
     if (name === 'smoothy_analyze') return `${data?.action || 'analyze'} ${data?.words ?? data?.bins ?? data?.count ?? data?.status ?? ''}`.trim();
     if (name === 'smoothy_engine') return `${data?.tool || 'engine'} ${data?.exitCode !== undefined ? `exit ${data.exitCode}` : data?.status || ''}`.trim();
@@ -983,6 +1097,8 @@ class AgentService {
       case 'smoothy_analyze': return this.analysis.run(input);
       case 'smoothy_cut': return this.cut.run(input);
       case 'smoothy_nle': return this.nle.run(input);
+      case 'smoothy_premiere': return this.premiere.runPremiere(input);
+      case 'smoothy_shortscuts': return this.premiere.runShortsCuts(input);
       default: return this.error('E_NOT_FOUND', `Unknown tool: ${name}`);
     }
   }
@@ -999,6 +1115,7 @@ class AgentService {
         editor: {
           active: this.deps.getActiveNLE(),
           connected: this.deps.isEditorConnected(),
+          premiereBridge: this.deps.premiere?.getBridgeStatus?.() || null,
           sequence: sequence?.hasSequence ? {
             name: sequence.name,
             id: sequence.id,
@@ -1019,12 +1136,19 @@ class AgentService {
     };
   }
 
-  private toolHelp(input: any): AgentResult {
-    if (input?.skill === true) return { ok: true, data: { markdown: skillMarkdown(), tools: AGENT_TOOLS.map(tool => tool.name), topics: topicList() } };
+  private async toolHelp(input: any): Promise<AgentResult> {
+    if (input?.skill === true) {
+      const snap = await this.rules.get().catch(() => null);
+      return { ok: true, data: { markdown: skillMarkdown(snap?.markdown), tools: AGENT_TOOLS.map(tool => tool.name), topics: topicList() } };
+    }
     const topic = typeof input?.topic === 'string' ? input.topic.trim().toLowerCase() : '';
+    if (topic === 'human-editing') {
+      const snap = await this.rules.get();
+      return { ok: true, data: { topic, title: 'Human editing rules', updatedAt: snap.updatedAt, markdown: snap.markdown } };
+    }
     if (topic) {
       const entry = HELP_TOPICS[topic];
-      if (!entry) return this.error('E_NOT_FOUND', `Unknown help topic: ${topic}`, `Topics: ${Object.keys(HELP_TOPICS).join(', ')}.`);
+      if (!entry) return this.error('E_NOT_FOUND', `Unknown help topic: ${topic}`, `Topics: ${topicList().map(item => item.topic).join(', ')}.`);
       return { ok: true, data: { topic, title: entry.title, markdown: entry.markdown } };
     }
     const requested = typeof input?.tool === 'string' ? input.tool.trim() : '';
@@ -1206,6 +1330,7 @@ class AgentService {
     try {
       if (typeof input?.screenshotDataUrl === 'string' && input.screenshotDataUrl.trim()) {
         const parsed = parseDataUrl(input.screenshotDataUrl);
+        const sharp = await loadSharp();
         const metadata = await sharp(parsed.buffer).metadata();
         return await this.saveScreenshot(parsed.buffer, parsed.mime, parsed.extension, metadata.width, metadata.height);
       }
@@ -1465,7 +1590,10 @@ class AgentService {
         return payload;
       });
       const waited = await this.waitJob(job.id, waitMs);
-      if (waited?.status === 'done') return { ok: true, data: { action, jobId: job.id, status: 'done', ...waited.result } };
+      if (waited?.status === 'done') {
+        const resultData = waited.result && typeof waited.result === 'object' ? (waited.result as Record<string, unknown>) : {};
+        return { ok: true, data: { action, jobId: job.id, status: 'done', ...resultData } };
+      }
       if (waited?.status === 'error' || waited?.status === 'canceled') return this.error('E_ENGINE_FAILED', waited.error || 'Audio diagnosis failed.');
       return { ok: true, data: { action, jobId: job.id, status: waited?.status || job.status, progress: waited?.progress ?? 0, etaSeconds: waited?.etaSeconds } };
     }
@@ -1655,7 +1783,10 @@ class AgentService {
     });
 
     const waited = await this.waitJob(job.id, waitMs);
-    if (waited?.status === 'done') return { ok: true, data: { action, jobId: job.id, status: 'done', ...waited.result } };
+    if (waited?.status === 'done') {
+      const resultData = waited.result && typeof waited.result === 'object' ? (waited.result as Record<string, unknown>) : {};
+      return { ok: true, data: { action, jobId: job.id, status: 'done', ...resultData } };
+    }
     if (waited?.status === 'error' || waited?.status === 'canceled') return this.error('E_ENGINE_FAILED', waited.error || 'Audio cleanup failed.');
     return {
       ok: true,
@@ -2090,14 +2221,16 @@ class AgentService {
     switch (method) {
       case 'initialize': {
         const requested = String(params?.protocolVersion || '');
+        const rulesSnap = await this.rules.get().catch(() => null);
         return {
           protocolVersion: MCP_SUPPORTED_VERSIONS.has(requested) ? requested : MCP_PROTOCOL_VERSION,
           capabilities: {
             tools: { listChanged: false },
-            resources: { subscribe: false, listChanged: false }
+            resources: { subscribe: false, listChanged: false },
+            prompts: { listChanged: false }
           },
           serverInfo: { name: 'smoothyedit-agent', version: this.deps.appVersion },
-          instructions: skillMarkdown()
+          instructions: skillMarkdown(rulesSnap?.markdown)
         };
       }
       case 'ping': return {};
@@ -2123,9 +2256,32 @@ class AgentService {
         }
         const uri = String(params?.uri || '');
         const text = await this.resourceText(uri);
-        return { contents: [{ uri, mimeType: 'application/json', text }] };
+        const mimeType = uri === 'smoothy://rules/human-editing' ? 'text/markdown' : 'application/json';
+        return { contents: [{ uri, mimeType, text }] };
       }
-      case 'prompts/list': return { prompts: [] };
+      case 'prompts/list':
+        return {
+          prompts: [
+            {
+              name: 'human-editing-rules',
+              description: 'Smoothy Pro rules for editing in Premiere Pro like a human editor.'
+            }
+          ]
+        };
+      case 'prompts/get': {
+        if (this.deps.allowed && !this.deps.allowed()) {
+          throw Object.assign(new Error('The Smoothy Agent Bridge is part of Smoothy Pro.'), { code: 'E_PRO_REQUIRED' });
+        }
+        const promptName = String(params?.name || '');
+        if (promptName !== 'human-editing-rules') {
+          throw Object.assign(new Error(`Unknown prompt: ${promptName}`), { code: 'E_NOT_FOUND' });
+        }
+        const snap = await this.rules.get();
+        return {
+          description: 'Smoothy Pro human editing rules.',
+          messages: [{ role: 'user', content: { type: 'text', text: snap.markdown } }]
+        };
+      }
       default:
         throw Object.assign(new Error(`Method not found: ${method}`), { code: 'E_NOT_FOUND' });
     }
@@ -2136,15 +2292,20 @@ class AgentService {
       { uri: 'smoothy://status', name: 'Smoothy status', description: 'App, editor, engines and review counts.', mimeType: 'application/json' },
       { uri: 'smoothy://project', name: 'Current sequence', description: 'Compact timeline map.', mimeType: 'application/json' },
       { uri: 'smoothy://capabilities', name: 'Capabilities', description: 'Tools, arguments and playbook.', mimeType: 'application/json' },
-      { uri: 'smoothy://review', name: 'Review notes', description: 'Timecoded notes and replies.', mimeType: 'application/json' }
+      { uri: 'smoothy://review', name: 'Review notes', description: 'Timecoded notes and replies.', mimeType: 'application/json' },
+      { uri: 'smoothy://rules/human-editing', name: 'Human editing rules', description: 'Smoothy Pro editing rules for Premiere Pro.', mimeType: 'text/markdown' }
     ];
   }
 
   private async resourceText(uri: string): Promise<string> {
     if (uri === 'smoothy://status') return JSON.stringify((await this.toolStatus()).data);
     if (uri === 'smoothy://project') return JSON.stringify(this.compactSequence(this.deps.getSequenceInfo()));
-    if (uri === 'smoothy://capabilities') return JSON.stringify({ protocolVersion: MCP_PROTOCOL_VERSION, tools: AGENT_TOOLS, skill: skillMarkdown() });
+    if (uri === 'smoothy://capabilities') {
+      const snap = await this.rules.get().catch(() => null);
+      return JSON.stringify({ protocolVersion: MCP_PROTOCOL_VERSION, tools: AGENT_TOOLS, skill: skillMarkdown(snap?.markdown) });
+    }
     if (uri === 'smoothy://review') return JSON.stringify({ threads: this.review.list({ includeResolved: true }), counts: this.review.count() });
+    if (uri === 'smoothy://rules/human-editing') return (await this.rules.get()).markdown;
     throw Object.assign(new Error('Unknown resource.'), { code: 'E_NOT_FOUND' });
   }
 
@@ -2154,7 +2315,7 @@ class AgentService {
     ipcMain.handle('agent-state', () => this.state());
     ipcMain.handle('agent-set-enabled', async (_event, enabled: boolean) => this.setEnabled(Boolean(enabled)));
     ipcMain.handle('agent-tools', () => AGENT_TOOLS);
-    ipcMain.handle('agent-skill', () => skillMarkdown());
+    ipcMain.handle('agent-skill', async () => skillMarkdown());
     ipcMain.handle('agent-copy', (_event, text: string) => { clipboard.writeText(String(text || '')); return { success: true }; });
     ipcMain.handle('agent-project', async (_event, input: any) => this.callTool('smoothy_project', input || {}, 'ui'));
     ipcMain.handle('agent-media', async (_event, input: any) => this.callTool('smoothy_media', input || {}, 'ui'));

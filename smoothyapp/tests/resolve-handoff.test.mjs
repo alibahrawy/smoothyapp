@@ -30,6 +30,15 @@ test('Lua helper uses only Resolve native XML export and safely quotes spaces, U
   assert.match(source, /timeline:Export\(destination, host.EXPORT_FCP_7_XML\)/);
   assert.equal(source.includes(destination.replace(/\\/g, '/')), true);
   assert.match(luaString('x]]y]=]z'), /^\[==\[/);
+  // Trailing closing brackets must bump the delimiter so Lua parses cleanly.
+  for (const tricky of ['Podcast [Final]', 'Clip [v1]=]', 'a]']) {
+    const L = lauxlib.luaL_newstate();
+    lualib.luaL_openlibs(L);
+    const code = `return ${luaString(tricky)}`;
+    assert.equal(lauxlib.luaL_loadstring(L, to_luastring(code)), lua.LUA_OK, `Lua failed to parse: ${code}`);
+    assert.equal(lua.lua_pcall(L, 0, 1, 0), lua.LUA_OK);
+    assert.equal(to_jsstring(lua.lua_tostring(L, -1)), tricky);
+  }
   assert.doesNotMatch(source, /\bio\.|\brequire\(|os\.execute|scriptapp|socket|StartRendering|SaveProject/);
 });
 test('script installation is repeatable, profile-scoped and does not overwrite unrelated scripts', () => {

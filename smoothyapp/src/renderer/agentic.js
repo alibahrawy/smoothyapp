@@ -205,6 +205,9 @@ function renderStatus() {
   } else if (state.running) {
     setText('agentic-status-text', `Listening on ${state.url.replace(/^https?:\/\//, '').replace(/\/mcp$/, '')}`);
     setText('agentic-status-meta', `${state.clients} client${state.clients === 1 ? '' : 's'} · ${state.tools.length} tools · protocol ${state.protocol}`);
+  } else {
+    setText('agentic-status-text', 'Agent Bridge is starting…');
+    setText('agentic-status-meta', 'The local server is not ready yet.');
   }
   const setupBanner = byId('agentic-setup-banner');
   if (setupBanner) {
@@ -213,9 +216,6 @@ function renderStatus() {
     if (showBanner) {
       setText('agentic-setup-meta', `Bridge listening on ${state.url.replace(/^https?:\/\//, '').replace(/\/mcp$/, '')} · ${state.tools.length} tools ready. Copy a setup command for Claude Code, Cursor or Codex.`);
     }
-  } else {
-    setText('agentic-status-text', 'Agent Bridge is starting…');
-    setText('agentic-status-meta', 'The local server is not ready yet.');
   }
   setText('agentic-url', state.url || '—');
   setText('agentic-client-count', `${state.clients} client${state.clients === 1 ? '' : 's'}`);
@@ -267,14 +267,20 @@ function renderJob(job) {
   }
 }
 
+let dirtyActivity = false;
+let dirtyNotes = false;
+
 function renderActivity(activity = state.activity) {
   if (!els.activity) return;
+  if (!state.active) { dirtyActivity = true; return; }
+  dirtyActivity = false;
   els.activity.innerHTML = '';
   const rows = [...activity].reverse().slice(0, 30);
   if (!rows.length) {
     els.activity.innerHTML = '<p class="help-text">No agent calls yet.</p>';
     return;
   }
+  const frag = document.createDocumentFragment();
   for (const item of rows) {
     const row = document.createElement('div');
     row.className = 'agentic-activity-row';
@@ -286,35 +292,62 @@ function renderActivity(activity = state.activity) {
     const time = document.createElement('time');
     time.textContent = item.ms ? `${item.ms}ms` : '';
     row.append(dot, label, time);
-    els.activity.append(row);
+    frag.append(row);
   }
+  els.activity.append(frag);
 }
 
 let markerDuration = -1;
+let scrubDom = null;
+let lastScrubPlaying = null;
+let lastScrubMuted = null;
+let lastScrubTc = '';
+let lastScrubDurationTc = '';
+
 function updateScrubUi() {
   const fps = state.fps || 30;
   if (markerDuration !== (state.duration || 0)) { markerDuration = state.duration || 0; renderMarkers(); }
+  if (!scrubDom) {
+    scrubDom = {
+      timecode: byId('agentic-timecode'),
+      noteTime: byId('agentic-note-time'),
+      readout: byId('agentic-time-readout'),
+      playIcon: els.play?.querySelector('.agentic-play-icon'),
+      pauseIcon: els.play?.querySelector('.agentic-pause-icon'),
+    };
+  }
   if (els.scrub) {
-    els.scrub.max = String(Math.max(0, state.duration || 0));
+    const maxStr = String(Math.max(0, state.duration || 0));
+    if (els.scrub.max !== maxStr) els.scrub.max = maxStr;
     els.scrub.value = String(clamp(state.time, 0, state.duration || 0));
   }
   const tc = formatTimecode(state.time, fps);
   const duration = formatTimecode(state.duration || 0, fps);
-  setText('agentic-timecode', tc);
-  setText('agentic-note-time', tc);
-  setText('agentic-time-readout', `${tc} / ${duration}`);
-  if (els.play) {
-    els.play.setAttribute('aria-pressed', String(state.playing));
-    els.play.setAttribute('aria-label', state.playing ? 'Pause' : 'Play');
-    els.play.querySelector('.agentic-play-icon')?.classList.toggle('hidden', state.playing);
-    els.play.querySelector('.agentic-pause-icon')?.classList.toggle('hidden', !state.playing);
+  if (tc !== lastScrubTc || duration !== lastScrubDurationTc) {
+    lastScrubTc = tc;
+    lastScrubDurationTc = duration;
+    if (scrubDom.timecode) scrubDom.timecode.textContent = tc;
+    if (scrubDom.noteTime) scrubDom.noteTime.textContent = tc;
+    if (scrubDom.readout) scrubDom.readout.textContent = `${tc} / ${duration}`;
   }
-  if (els.mute) {
-    els.mute.dataset.muted = String(state.muted);
-    els.mute.setAttribute('aria-pressed', String(state.muted));
-    els.mute.setAttribute('aria-label', state.muted ? 'Unmute preview' : 'Mute preview');
+  if (state.playing !== lastScrubPlaying) {
+    lastScrubPlaying = state.playing;
+    if (els.play) {
+      els.play.setAttribute('aria-pressed', String(state.playing));
+      els.play.setAttribute('aria-label', state.playing ? 'Pause' : 'Play');
+      scrubDom.playIcon?.classList.toggle('hidden', state.playing);
+      scrubDom.pauseIcon?.classList.toggle('hidden', !state.playing);
+    }
+    if (els.frame) els.frame.classList.toggle('is-playing', state.playing);
   }
-  if (els.frame) els.frame.classList.toggle('is-playing', state.playing);
+  if (state.muted !== lastScrubMuted) {
+    lastScrubMuted = state.muted;
+    if (els.mute) {
+      els.mute.dataset.muted = String(state.muted);
+      els.mute.setAttribute('aria-pressed', String(state.muted));
+      els.mute.setAttribute('aria-label', state.muted ? 'Unmute preview' : 'Mute preview');
+    }
+  }
 }
 
 function setTime(value, { load = true } = {}) {
@@ -780,6 +813,8 @@ function renderMarkers() {
 
 function renderNotes() {
   if (!els.notes) return;
+  if (!state.active) { dirtyNotes = true; return; }
+  dirtyNotes = false;
   // Preserve any open reply input drafts + active focus across live review refreshes.
   const openDrafts = new Map();
   let focusedNoteId = null;
@@ -1280,7 +1315,7 @@ function bind() {
   });
   els.addNote?.addEventListener('click', () => void addNote());
   els.video?.addEventListener('loadedmetadata', () => layoutCanvas());
-  els.video?.addEventListener('timeupdate', syncPlayback);
+  els.video?.addEventListener('timeupdate', () => { if (!state.raf) syncPlayback(); });
   els.video?.addEventListener('play', () => { state.playing = true; updateScrubUi(); startTick(); });
   els.video?.addEventListener('pause', () => { if (!state.playing) updateScrubUi(); });
   els.video?.addEventListener('ended', () => advancePlayback());
@@ -1290,9 +1325,10 @@ function bind() {
     if (els.empty) els.empty.textContent = 'This codec cannot play inline. Frame stepping still works.';
     void loadFrame();
   });
+  document.addEventListener('visibilitychange', () => { if (document.hidden && state.playing) pauseVideo(); });
   document.addEventListener('fullscreenchange', () => layoutCanvas());
-  window.addEventListener('resize', layoutCanvas);
   if (els.frame && 'ResizeObserver' in window) new ResizeObserver(layoutCanvas).observe(els.frame);
+  else window.addEventListener('resize', layoutCanvas);
   document.addEventListener('keydown', event => {
     if (!state.active || event.code !== 'Space') return;
     if (document.querySelector('dialog[open], .overlay:not(.hidden), .agentic-approval:not(.hidden)')) return;
@@ -1368,6 +1404,8 @@ export function initAgentic({ openSettings } = {}) {
       state.active = true;
       const badge = byId('agentic-nav-badge');
       if (badge) badge.classList.add('hidden');
+      if (dirtyActivity) renderActivity();
+      if (dirtyNotes) renderNotes();
       void refreshState();
       void refreshNotes();
       void refreshProject();

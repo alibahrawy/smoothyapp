@@ -10,19 +10,22 @@ import { getFFmpegPath } from '../ffmpeg-path';
 
 const SAMPLE_RATE = 16000;
 
-// Handle for the running ffmpeg process so extraction can be cancelled.
-let activeFFmpeg: import('child_process').ChildProcess | null = null;
+// Handles for running ffmpeg processes so extractions can be cancelled without
+// overwriting another concurrent job's process handle.
+const activeFFmpegs = new Set<import('child_process').ChildProcess>();
 let cancelRequested = false;
 
 /**
- * Kill the in-flight ffmpeg extraction, if any. The pending promise rejects with
+ * Kill in-flight ffmpeg extractions, if any. Pending promises reject with
  * AUDIO_EXTRACTION_CANCELLED.
  */
 export function cancelAudioExtraction(): void {
   cancelRequested = true;
-  if (activeFFmpeg && !activeFFmpeg.killed) {
-    console.log('[AudioExtractor] Cancelling ffmpeg...');
-    try { activeFFmpeg.kill('SIGTERM'); } catch {}
+  for (const proc of activeFFmpegs) {
+    if (!proc.killed) {
+      console.log('[AudioExtractor] Cancelling ffmpeg...');
+      try { proc.kill('SIGTERM'); } catch {}
+    }
   }
 }
 
@@ -49,13 +52,13 @@ function runFFmpeg(args: string[]): Promise<{ stdout: string; stderr: string }> 
     let stderr = '';
     let cancelled = false;
 
-    activeFFmpeg = ffmpeg;
+    activeFFmpegs.add(ffmpeg);
 
     ffmpeg.stdout.on('data', (data) => { stdout += data.toString(); });
     ffmpeg.stderr.on('data', (data) => { stderr += data.toString(); });
 
     ffmpeg.on('close', (code) => {
-      if (activeFFmpeg === ffmpeg) activeFFmpeg = null;
+      activeFFmpegs.delete(ffmpeg);
       if (cancelled || cancelRequested) {
         reject(new Error('AUDIO_EXTRACTION_CANCELLED'));
         return;
@@ -68,7 +71,7 @@ function runFFmpeg(args: string[]): Promise<{ stdout: string; stderr: string }> 
     });
 
     ffmpeg.on('error', (err) => {
-      if (activeFFmpeg === ffmpeg) activeFFmpeg = null;
+      activeFFmpegs.delete(ffmpeg);
       reject(new Error(`Failed to start ffmpeg: ${err.message}`));
     });
 

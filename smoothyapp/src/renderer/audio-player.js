@@ -76,7 +76,8 @@ export function initAudioPlayer({ isConnected, onFavorite, onArtist }) {
   const el = id => document.getElementById('audio-dock-' + id), audio = el('player');
   let track = null, actions = {}, busy = false, favorites = new Set(), loading = false, failed = false, generation = 0;
   let previewTracked = false;
-  let active = true, moving = false, pendingEnd = null;
+  const audioTab = document.getElementById('tab-audio');
+  let active = typeof audioTab?.classList?.contains === 'function' ? audioTab.classList.contains('active') : true, moving = false, pendingEnd = null;
   const mediaSession = typeof navigator !== 'undefined' ? navigator.mediaSession : null;
   const mediaHandlers = new Map();
   const mediaActions = {
@@ -167,7 +168,23 @@ export function initAudioPlayer({ isConnected, onFavorite, onArtist }) {
     try { await actions[direction](); } catch { actions.error?.(); }
     finally { moving = false; update(); }
   }
-  for (const event of ['timeupdate', 'loadedmetadata', 'durationchange']) audio.addEventListener(event, update);
+  const seekEl = el('seek'), elapsedEl = el('elapsed'), durationEl = el('duration');
+  let lastElapsedText = '';
+  const updateProgress = () => {
+    const duration = Number.isFinite(audio.duration) ? audio.duration : track?.duration || 0;
+    seekEl.max = String(duration);
+    seekEl.value = String(audio.currentTime || 0);
+    seekEl.disabled = !Number.isFinite(audio.duration);
+    paintRange(seekEl);
+    const nextElapsed = audio.currentTime ? formatDuration(audio.currentTime) : '0:00';
+    if (nextElapsed !== lastElapsedText) {
+      lastElapsedText = nextElapsed;
+      elapsedEl.textContent = nextElapsed;
+    }
+    durationEl.textContent = formatDuration(duration);
+  };
+  audio.addEventListener('timeupdate', updateProgress);
+  for (const event of ['loadedmetadata', 'durationchange']) audio.addEventListener(event, update);
   audio.addEventListener('ended', () => {
     update();
     if (!active || failed) return;
@@ -196,9 +213,15 @@ export function initAudioPlayer({ isConnected, onFavorite, onArtist }) {
       MediaTrackNext: mediaActions.nexttrack, MediaNextTrack: mediaActions.nexttrack, MediaTrackPrevious: mediaActions.previoustrack, MediaPreviousTrack: mediaActions.previoustrack }[event.key];
     if (action) { event.preventDefault(); action(); }
   });
-  document.querySelectorAll('.nav-item').forEach(nav => nav.addEventListener('click', () => {
-    active = nav.dataset.tab === 'audio'; if (!active) pause(); mediaMetadata(); update();
-  }));
+  const setTabActive = isAudioTab => {
+    if (active === isAudioTab) return;
+    active = isAudioTab;
+    if (!active) pause();
+    mediaMetadata();
+    update();
+  };
+  document.querySelectorAll('.nav-item').forEach(nav => nav.addEventListener('click', () => setTabActive(nav.dataset.tab === 'audio')));
+  window.addEventListener?.('smoothy:tab-change', event => setTabActive(event.detail?.tab === 'audio'));
   window.electronAPI.onConnectionChange(update); update();
   return {
     show(next, nextActions, autoplay = true) {

@@ -1,0 +1,168 @@
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  background: #1c1c1e;
+  color: #f4f4f6;
+  padding: 14px;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.brand-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  background: #92f388;
+  color: #151515;
+}
+
+.head h1 {
+  font-size: 13px;
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.subtitle {
+  font-size: 10px;
+  color: #9e9ea6;
+}
+
+.badge {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #2b2b2f;
+  color: #92f388;
+  border: 1px solid #3c3c42;
+}
+
+.status-card,
+.sequence-card {
+  background: #252529;
+  border: 1px solid #35353b;
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+
+.status-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.status-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #d9534f;
+  flex-shrink: 0;
+}
+
+.status-dot.connected {
+  background: #92f388;
+}
+
+.status-text {
+  font-weight: 600;
+  font-size: 12px;
+}
+
+.detail-text,
+.sequence-text {
+  font-size: 11px;
+  color: #b5b5bd;
+  word-break: break-word;
+}
+
+.label {
+  display: block;
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #8e8e98;
+  margin-bottom: 3px;
+}
+
+.actions {
+  display: flex;
+  gap: 8px;
+}
+
+.btn {
+  flex: 1;
+  border: 1px solid #3e3e46;
+  border-radius: 6px;
+  padding: 7px 10px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  background: #2c2c32;
+  color: #f4f4f6;
+}
+
+.btn-primary {
+  background: #92f388;
+  border-color: #7ee074;
+  color: #151515;
+}
+
+.log-wrap {
+  background: #171719;
+  border: 1px solid #2e2e34;
+  border-radius: 8px;
+  padding: 8px 10px;
+}
+
+.log-wrap summary {
+  cursor: pointer;
+  font-size: 11px;
+  color: #9e9ea6;
+  font-weight: 600;
+}
+
+.log-panel {
+  margin-top: 6px;
+  max-height: 140px;
+  overflow-y: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+  color: #b7b7c0;
+}
+
+.log-line {
+  padding: 2px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+}
+
+.log-error { color: #ff7b72; }
+.log-warn { color: #f2cc60; }
+.log-success { color: #92f388; }

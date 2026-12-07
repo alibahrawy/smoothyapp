@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import sharp from 'sharp';
+import { loadSharp } from './lazy-deps';
 import { ensureAssetModel, type AssetOperation, type AssetProgress } from './assets-models';
 
 export function createAssetsImageService(options: {
@@ -24,6 +24,7 @@ export function createAssetsImageService(options: {
       let folder: string | null = null;
       const report = (data: AssetProgress) => { if (!controller.signal.aborted) { try { progress(data); } catch {} } };
       try {
+        const sharp = await loadSharp();
         const bytes = Buffer.from(input.bytes);
         const metadata = await sharp(bytes, { limitInputPixels: 8192 * 8192 }).metadata();
         if (metadata.format !== 'png' || !metadata.width || !metadata.height || Math.max(metadata.width, metadata.height) > 8192) throw new Error('Choose a valid PNG image up to 8192 pixels per side.');

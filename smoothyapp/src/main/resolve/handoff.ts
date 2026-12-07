@@ -7,7 +7,7 @@ const SIGNATURE = '-- SmoothyEdit Send to Smoothy';
 export interface ResolveHandoffStatus { installed: boolean; watching: boolean; error: string; received: boolean; menu: string; scriptPath: string; phase?: string }
 export function luaString(value: string): string {
   let delimiter = '';
-  while (value.includes(`]${delimiter}]`)) delimiter += '=';
+  while (value.includes(`]${delimiter}]`) || value.endsWith(`]${delimiter}`)) delimiter += '=';
   return `[${delimiter}[${value}]${delimiter}]`;
 }
 
@@ -77,6 +77,8 @@ end
 `;
 }
 
+const prefsReceiptCache = new Map<string, { stamp: string; mtimeMs: number; parsed: { value: string; phase: string; code: string } | null }>();
+
 export function readHandoffReceipt(profiles: string): { value: string; phase: string; code: string; file: string } | null {
   let entries: fs.Dirent[];
   try { entries = fs.readdirSync(profiles, { withFileTypes: true }); } catch { return null; }
@@ -85,12 +87,22 @@ export function readHandoffReceipt(profiles: string): { value: string; phase: st
     if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
     try {
       const file = path.join(profiles, entry.name, 'Fusion.prefs');
-      const stat = fs.lstatSync(file);
-      if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 2 * 1024 * 1024) continue;
-      // Read only our fixed ASCII receipt. Never evaluate or expose the prefs file.
-      const matches = [...fs.readFileSync(file, 'utf8').matchAll(/\bSmoothyEditHandoffV2\s*=\s*"(2\|\d+\|(started|exporting|exported|failed|reading|snapshot)\|([A-Za-z]+))"/g)];
-      const match = matches.at(-1);
-      if (match && (!newest || stat.mtimeMs > newest.time)) newest = { time: stat.mtimeMs, value: match[1], phase: match[2], code: match[3], file };
+      const stat = fs.lstatSync(file, { bigint: true });
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.size > BigInt(2 * 1024 * 1024)) continue;
+      const stamp = `${stat.ino}:${stat.size}:${stat.mtimeNs}`;
+      const mtimeMs = Number(stat.mtimeNs / 1_000_000n);
+      let cached = prefsReceiptCache.get(file);
+      if (!cached || cached.stamp !== stamp) {
+        // Read only our fixed ASCII receipt. Never evaluate or expose the prefs file.
+        const matches = [...fs.readFileSync(file, 'utf8').matchAll(/\bSmoothyEditHandoffV2\s*=\s*"(2\|\d+\|(started|exporting|exported|failed|reading|snapshot)\|([A-Za-z]+))"/g)];
+        const match = matches.at(-1);
+        cached = { stamp, mtimeMs, parsed: match ? { value: match[1], phase: match[2], code: match[3] } : null };
+        if (prefsReceiptCache.size > 32) prefsReceiptCache.clear();
+        prefsReceiptCache.set(file, cached);
+      }
+      if (cached.parsed && (!newest || mtimeMs > newest.time)) {
+        newest = { time: mtimeMs, ...cached.parsed, file };
+      }
     } catch {}
   }
   return newest;
@@ -139,7 +151,9 @@ export function createResolveHandoff(options: {
   let phase = '', receipt = '';
   let pendingSnapshot: { file: string; serial: string } | null = null;
   let receiptTimer: ReturnType<typeof setInterval> | null = null, responseTimer: ReturnType<typeof setTimeout> | null = null;
+  let idleMissTicks = 0;
   const profiles = options.preferencesDirectory || path.resolve(options.scriptDirectory, '..', '..', 'Profiles');
+  const explicitInterval = options.receiptInterval !== undefined;
   function statusShape() {
     let installed = false;
     try { installed = fs.readFileSync(script, 'utf8') === sendToSmoothyScript(incoming); } catch {}
@@ -148,6 +162,16 @@ export function createResolveHandoff(options: {
   function publish() { options.changed?.(statusShape()); }
   function clearResponseTimer() { if (responseTimer) clearTimeout(responseTimer); responseTimer = null; }
   function pollReceipt() {
+    // When Resolve is not installed (Profiles directory missing) and no explicit
+    // wait is active, back off to checking every ~5s instead of twice a second.
+    if (!explicitInterval && !pendingSnapshot && !responseTimer && idleMissTicks > 0) {
+      idleMissTicks--;
+      return;
+    }
+    if (!explicitInterval && !pendingSnapshot && !responseTimer && !fs.existsSync(profiles)) {
+      idleMissTicks = 9;
+      return;
+    }
     const next = readHandoffReceipt(profiles);
     if (pendingSnapshot) {
       // A newer send supersedes a queued source. Never import it after a new failure.

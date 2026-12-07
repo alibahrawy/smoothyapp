@@ -621,8 +621,21 @@ class VideoCompressor extends EventEmitter {
         filePath
       ], { windowsHide: true });
       let output = '';
+      let settled = false;
+      const done = (value: MediaProbeInfo | null) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(value);
+      };
+      const timer = setTimeout(() => {
+        try { ffprobe.kill('SIGTERM'); } catch {}
+        done(null);
+      }, 30_000);
+      timer.unref?.();
 
       ffprobe.stdout.on('data', (data) => { output += data.toString(); });
+      ffprobe.stderr.resume();
       ffprobe.on('close', () => {
         try {
           const data = JSON.parse(output);
@@ -631,7 +644,7 @@ class VideoCompressor extends EventEmitter {
           const audioStream = streams.find((s: any) => s.codec_type === 'audio');
 
           if (!videoStream && !audioStream) {
-            resolve(null);
+            done(null);
             return;
           }
 
@@ -660,7 +673,7 @@ class VideoCompressor extends EventEmitter {
 
           const fps = parseFrameRate(videoStream?.avg_frame_rate) ?? parseFrameRate(videoStream?.r_frame_rate);
 
-          resolve({
+          done({
             width: videoStream?.width,
             height: videoStream?.height,
             duration,
@@ -676,10 +689,10 @@ class VideoCompressor extends EventEmitter {
             container: data.format?.format_name
           });
         } catch {
-          resolve(null);
+          done(null);
         }
       });
-      ffprobe.on('error', () => { resolve(null); });
+      ffprobe.on('error', () => { done(null); });
     });
   }
 
@@ -1190,7 +1203,7 @@ class VideoCompressor extends EventEmitter {
 
       ffmpeg.stderr.on('data', (data) => {
         const line = data.toString();
-        errorOutput += line;
+        errorOutput = (errorOutput + line).slice(-16_384);
 
         if (line.includes('time=')) {
           const timeMatch = line.match(/time=(\d{2}):(\d{2}):(\d{2}\.\d{2})/);
@@ -1726,11 +1739,25 @@ class VideoCompressor extends EventEmitter {
   async checkFFmpeg(): Promise<boolean> {
     return new Promise((resolve) => {
       const ffmpeg = spawn(this.getFFmpegPath(), ['-version'], { windowsHide: true });
+      let settled = false;
+      const done = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(ok);
+      };
+      const timer = setTimeout(() => {
+        try { ffmpeg.kill('SIGTERM'); } catch {}
+        done(false);
+      }, 10_000);
+      timer.unref?.();
+      ffmpeg.stdout.resume();
+      ffmpeg.stderr.resume();
       ffmpeg.on('close', (code) => {
-        resolve(code === 0);
+        done(code === 0);
       });
       ffmpeg.on('error', () => {
-        resolve(false);
+        done(false);
       });
     });
   }

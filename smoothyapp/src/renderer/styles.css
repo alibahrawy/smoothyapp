@@ -1073,69 +1073,6 @@ input[type="checkbox"] {
 .content-footer .footer-status:empty { display: none; }
 
 /* ========================================
-   Coming Soon Pages
-   ======================================== */
-
-.coming-soon {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  text-align: center;
-  padding: var(--spacing-2xl);
-  animation: fadeIn 0.5s ease-out;
-}
-
-@keyframes fadeIn {
-  from {
-    opacity: 0;
-    transform: translateY(10px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-.coming-soon-icon {
-  font-size: 64px;
-  margin-bottom: var(--spacing-xl);
-  animation: float 3s ease-in-out infinite;
-}
-
-@keyframes float {
-  0%, 100% { transform: translateY(0); }
-  50% { transform: translateY(-10px); }
-}
-
-.coming-soon h2 {
-  font-size: var(--font-size-2xl);
-  font-weight: 700;
-  color: var(--foreground);
-  margin-bottom: var(--spacing-md);
-}
-
-.coming-soon p {
-  font-size: var(--font-size-md);
-  color: var(--foreground-muted);
-  max-width: 300px;
-  margin-bottom: var(--spacing-xl);
-}
-
-.coming-soon-badge {
-  font-size: var(--font-size-sm);
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.1em;
-  padding: var(--spacing-sm) var(--spacing-lg);
-  background: var(--background-tertiary);
-  color: var(--foreground-muted);
-  border-radius: var(--radius-xl);
-  border: 1px solid var(--border);
-}
-
-/* ========================================
    Captions Tab
    ======================================== */
 
@@ -5269,8 +5206,12 @@ button, input, select, textarea { font-family: inherit; }
 }
 .pro-captions-preview .pro-caption-line > span {
   display: inline-block;
-  will-change: transform, opacity;
   paint-order: stroke fill;
+}
+.pro-captions-preview[data-template="word-rise"] .pro-caption-line > span,
+.pro-captions-preview[data-template="word-slide"] .pro-caption-line > span,
+.pro-captions-preview[data-template="box-highlight"] .pro-caption-line > span {
+  will-change: transform, opacity;
 }
 .pro-captions-player-bar {
   display: flex;
@@ -5297,7 +5238,7 @@ button, input, select, textarea { font-family: inherit; }
 .pro-captions-play .icon-play, .pro-captions-play.is-paused .icon-pause { display: none; }
 .pro-captions-play.is-paused .icon-play { display: inline; }
 .pro-captions-progress { flex: 1; height: 3px; border-radius: 2px; background: rgba(255, 255, 255, 0.14); overflow: hidden; }
-.pro-captions-progress > span { display: block; height: 100%; width: 0; background: #92f388; }
+.pro-captions-progress > span { display: block; height: 100%; width: 100%; transform-origin: left center; transform: scaleX(0); background: #92f388; }
 .pro-captions-time { font: 500 11px/1 var(--font-mono, ui-monospace, monospace); color: rgba(233, 235, 239, 0.7); font-variant-numeric: tabular-nums; }
 .pro-captions-colors { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; margin-bottom: 12px; }
 .pro-captions-custom-hint { margin: 0 0 10px; }

@@ -75,32 +75,37 @@ const SYSTEM_FFPROBE_PATHS = [
   '/usr/bin/ffprobe'
 ];
 
+let cachedFFmpegPath: string | null = null;
+let cachedFFprobePath: string | null = null;
+
 /**
  * Bundled binary first, then a few common system locations, then bare `ffmpeg`
  * so a PATH lookup still works as a last resort.
  */
 export function getFFmpegPath(): string {
+  if (cachedFFmpegPath) return cachedFFmpegPath;
   const bundled = getBundledBinaryPath('ffmpeg');
-  if (bundled) return bundled;
+  if (bundled) return (cachedFFmpegPath = bundled);
 
   if (process.platform === 'darwin') {
     for (const p of SYSTEM_FFMPEG_PATHS) {
-      if (fs.existsSync(p)) return p;
+      if (fs.existsSync(p)) return (cachedFFmpegPath = p);
     }
   }
 
-  return 'ffmpeg';
+  return (cachedFFmpegPath = 'ffmpeg');
 }
 
 export function getFFprobePath(): string {
+  if (cachedFFprobePath) return cachedFFprobePath;
   const bundled = getBundledBinaryPath('ffprobe');
-  if (bundled) return bundled;
+  if (bundled) return (cachedFFprobePath = bundled);
 
   if (process.platform === 'darwin') {
     for (const p of SYSTEM_FFPROBE_PATHS) {
-      if (fs.existsSync(p)) return p;
+      if (fs.existsSync(p)) return (cachedFFprobePath = p);
     }
   }
 
-  return 'ffprobe';
+  return (cachedFFprobePath = 'ffprobe');
 }

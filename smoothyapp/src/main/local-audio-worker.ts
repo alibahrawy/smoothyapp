@@ -173,6 +173,8 @@ def pair(primary_source, primary_file, primary_label, primary_kind, rest_file, r
     # The two published tracks always reconstruct the original recording exactly
     # (primary + residual = original), preserving sample-accurate length for video
     # lip-sync and enabling instant real-time dry/wet strength blending.
+    # An input-envelope guard also suppresses neural static/bias in silent or
+    # near-silent passages so models can never invent noise absent from the source.
     import numpy as np
     import soundfile as sf
     primary_path = os.path.join(output, primary_file)
@@ -181,7 +183,14 @@ def pair(primary_source, primary_file, primary_label, primary_kind, rest_file, r
     with sf.SoundFile(source) as original, sf.SoundFile(primary_source) as clean_src:
         if original.samplerate != clean_src.samplerate or original.channels != clean_src.channels:
             raise RuntimeError('The processed track format does not match the recording.')
-        with sf.SoundFile(primary_path,'w',samplerate=original.samplerate,channels=original.channels,subtype='FLOAT') as primary_out, sf.SoundFile(rest_path,'w',samplerate=original.samplerate,channels=original.channels,subtype='FLOAT') as rest_out:
+        hop = max(64, int(round(original.samplerate * 0.01)))
+        env_orig = 0.0
+        prev_gain = 0.0
+        silence_lo = 6.3e-5   # -84 dBFS: pure silence -> zero output
+        silence_hi = 2.5e-4   # -72 dBFS: full pass above this floor
+        quiet_ceil = 5.6e-3   # -45 dBFS: never output louder static than source in quiet pauses
+        alpha_rel = 0.25      # ~40 ms smooth release per 10 ms hop so word tails stay natural
+        with sf.SoundFile(primary_path,'w',samplerate=original.samplerate,channels=original.channels,subtype='PCM_24') as primary_out, sf.SoundFile(rest_path,'w',samplerate=original.samplerate,channels=original.channels,subtype='PCM_24') as rest_out:
             completed, total, last = 0, math.ceil(original.frames/65536), time.monotonic()
             event(progress_text,'tracks',0,total,'blocks')
             while True:
@@ -189,8 +198,38 @@ def pair(primary_source, primary_file, primary_label, primary_kind, rest_file, r
                 if not len(block): break
                 part = clean_src.read(len(block),dtype='float32',always_2d=True)
                 if len(part) < len(block): part = np.pad(part,((0,len(block)-len(part)),(0,0)))
+                part = np.nan_to_num(part, nan=0.0, posinf=0.0, neginf=0.0)
+                part = np.clip(part, -1.0, 1.0)
+                n = len(block)
+                for start in range(0, n, hop):
+                    end = min(n, start + hop)
+                    orig_sub = block[start:end]
+                    clean_sub = part[start:end]
+                    orig_rms = float(np.sqrt(np.mean(orig_sub * orig_sub)))
+                    clean_rms = float(np.sqrt(np.mean(clean_sub * clean_sub)))
+                    # Instant attack (never clips consonants), smooth release (preserves natural tails)
+                    if orig_rms >= env_orig:
+                        env_orig = orig_rms
+                    else:
+                        env_orig = env_orig * (1.0 - alpha_rel) + orig_rms * alpha_rel
+                    if env_orig <= silence_lo:
+                        silence_gate = 0.0
+                    elif env_orig < silence_hi:
+                        silence_gate = (env_orig - silence_lo) / (silence_hi - silence_lo)
+                    else:
+                        silence_gate = 1.0
+                    if env_orig < quiet_ceil and clean_rms > env_orig * 1.15 and clean_rms > 1e-8:
+                        no_invent_cap = min(1.0, (env_orig * 1.15) / clean_rms)
+                    else:
+                        no_invent_cap = 1.0
+                    target_gain = min(silence_gate, no_invent_cap)
+                    if target_gain != 1.0 or prev_gain != 1.0:
+                        ramp = np.linspace(prev_gain, target_gain, end - start, dtype=np.float32)
+                        part[start:end] = clean_sub * ramp[:, None]
+                    prev_gain = target_gain
+                rest = np.clip(block - part, -1.0, 1.0)
                 primary_out.write(part)
-                rest_out.write(block-part)
+                rest_out.write(rest)
                 completed += 1
                 if completed == total or time.monotonic()-last >= .15:
                     event(progress_text,'tracks',completed,total,'blocks')

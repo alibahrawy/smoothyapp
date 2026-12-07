@@ -63,13 +63,22 @@ export function createProCheckout(deps: ProCheckoutDeps) {
   function waitForPro() {
     if (polling) return;
     const started = Date.now();
+    let inFlight = false;
+    let unlocked = false;
     const check = async () => {
-      try { await deps.refresh(); } catch { /* keep trying */ }
-      if (deps.isPro()) {
-        stopPolling();
-        deps.onUnlocked();
-        setTimeout(() => win?.close(), 1500);
-      } else if (Date.now() - started > UNLOCK_TIMEOUT_MS) stopPolling();
+      if (inFlight || unlocked) return;
+      inFlight = true;
+      try {
+        try { await deps.refresh(); } catch { /* keep trying */ }
+        if (deps.isPro() && !unlocked) {
+          unlocked = true;
+          stopPolling();
+          deps.onUnlocked();
+          setTimeout(() => { if (win && !win.isDestroyed()) win.close(); }, 1500);
+        } else if (Date.now() - started > UNLOCK_TIMEOUT_MS) stopPolling();
+      } finally {
+        inFlight = false;
+      }
     };
     void check();
     polling = setInterval(() => void check(), UNLOCK_POLL_MS);

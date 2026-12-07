@@ -22,6 +22,7 @@ export type AgentErrorCode =
   | 'E_MODEL_MISSING'
   | 'E_NOT_IMPLEMENTED'
   | 'E_PRO_REQUIRED'
+  | 'E_ENGINE_FAILED'
   | 'E_INTERNAL';
 
 export type AgentToolError = {

@@ -36,6 +36,7 @@ async function send(event: string, tool?: string) {
     await fetch(`${API_URL}/api/telemetry`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
+      ...(typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function' ? { signal: AbortSignal.timeout(10_000) } : {}),
       body: JSON.stringify({
         installId,
         event,
@@ -66,6 +67,7 @@ export function trackTool(tool: string) {
 }
 
 export function startHeartbeat() {
+  if (DISABLED) return;
   const timer = setInterval(() => send('heartbeat'), 15 * 60 * 1000);
   if (typeof timer.unref === 'function') timer.unref();
 }

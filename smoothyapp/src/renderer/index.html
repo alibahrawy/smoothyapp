@@ -791,7 +791,7 @@
             </div>
             <div class="pro-captions-player" id="pro-captions-player">
               <div class="pro-captions-preview" id="pro-captions-preview" data-template="stroke-highlight" aria-label="Animated preview of the caption style" role="img">
-                <video class="pro-captions-footage" id="pro-captions-footage" src="./assets/caption-preview.mp4" muted loop playsinline preload="auto" aria-hidden="true" tabindex="-1"></video>
+                <video class="pro-captions-footage" id="pro-captions-footage" src="./assets/caption-preview.mp4" muted loop playsinline preload="none" aria-hidden="true" tabindex="-1"></video>
                 <div class="pro-caption-line" id="pro-captions-line"></div>
               </div>
               <div class="pro-captions-player-bar">
@@ -2001,7 +2001,7 @@
                 <span class="settings-nav-icon" style="--settings-tint:var(--papaya-tint)"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 256 256" fill="currentColor"><path d="M232.07,186.76a80,80,0,0,0-62.5-114.17A80,80,0,1,0,23.93,138.76l-7.27,24.71a16,16,0,0,0,19.87,19.87l24.71-7.27a80.39,80.39,0,0,0,25.18,7.35,80,80,0,0,0,108.34,40.65l24.71,7.27a16,16,0,0,0,19.87-19.86Zm-16.25,1.47L224,216l-27.76-8.17a8,8,0,0,0-6,.63,64.05,64.05,0,0,1-85.87-24.88A79.93,79.93,0,0,0,174.7,89.71a64,64,0,0,1,41.75,92.48A8,8,0,0,0,215.82,188.23Z"/></svg></span>
                 <span>Chat</span>
               </button>
-              <button type="button" class="settings-nav-item" data-settings-pane="agent" data-pane-title="Agent" data-pane-description="Connect Claude Code, Codex or another MCP agent." data-search="agent mcp claude code codex token connection tools activity premiere alongside">
+              <button type="button" class="settings-nav-item" data-settings-pane="agent" data-pane-title="Agent" data-pane-description="Connect Claude Code, Codex or another MCP agent." data-search="agent mcp claude code codex token connection tools activity premiere alongside rules human editing md markdown uxp shortscuts">
                 <span class="settings-nav-icon" style="--settings-tint:var(--ink-tint)"><svg aria-hidden="true" width="14" height="14" viewBox="0 0 256 256" fill="currentColor"><path d="M200,48H136V16a8,8,0,0,0-16,0V48H56A32,32,0,0,0,24,80V192a32,32,0,0,0,32,32H200a32,32,0,0,0,32-32V80A32,32,0,0,0,200,48ZM172,96a12,12,0,1,1-12,12A12,12,0,0,1,172,96ZM96,184H80a16,16,0,0,1,0-32H96ZM84,120a12,12,0,1,1,12-12A12,12,0,0,1,84,120Zm60,64H112V152h32Zm32,0H160V152h16a16,16,0,0,1,0,32Z"/></svg></span>
                 <span>Agent</span>
               </button>
@@ -2322,25 +2322,62 @@
               <div class="settings-group">
                 <div class="settings-group-label">Premiere Pro bridge</div>
                 <div class="settings-section">
-                  <p class="help-text">The CEP extension connects SmoothyApp to Premiere Pro. On Windows, the installer sets it up automatically. On macOS, it auto-installs when the app launches. If missing, click Install below, then restart Premiere and open Window &gt; Extensions &gt; SmoothyEdit.</p>
-
-                  <div class="bridge-status-row">
-                    <span class="connection-dot" id="bridge-status-dot"></span>
-                    <span id="bridge-status-text">Checking...</span>
-                  </div>
-
-                  <div class="form-group">
-                    <label for="cep-path-input">CEP Extensions Path</label>
-                    <div class="cep-path-row">
-                      <input type="text" id="cep-path-input" placeholder="Not set" readonly>
-                      <button id="cep-browse-btn" class="btn btn-secondary btn-small">Browse</button>
+                  <div class="settings-row bridge-mode-row">
+                    <div class="settings-row-copy">
+                      <strong>Plugin architecture</strong>
+                      <p>SmoothyApp connects only to whichever Premiere plugin is selected here.</p>
                     </div>
-                    <p class="help-text">Default location where Adobe looks for CEP extensions.</p>
+                    <div class="settings-row-control">
+                      <div class="settings-seg bridge-mode-switch" id="premiere-bridge-mode" role="radiogroup" aria-label="Premiere plugin mode">
+                        <button type="button" role="radio" data-bridge-mode="cep" aria-checked="true">CEP (Classic)</button>
+                        <button type="button" role="radio" data-bridge-mode="uxp" aria-checked="false">UXP (25.6+)</button>
+                      </div>
+                    </div>
                   </div>
 
-                  <div class="settings-actions">
-                    <button id="cep-install-btn" class="btn btn-primary btn-small">Install CEP Bridge</button>
-                    <button id="cep-reset-btn" class="btn btn-secondary btn-small">Reset Path</button>
+                  <div id="cep-bridge-panel">
+                    <p class="help-text">The CEP extension connects SmoothyApp to Premiere Pro. On Windows, the installer sets it up automatically. On macOS, it auto-installs when the app launches. If missing, click Install below, then restart Premiere and open Window &gt; Extensions &gt; SmoothyEdit.</p>
+
+                    <div class="bridge-status-row">
+                      <span class="connection-dot" id="bridge-status-dot"></span>
+                      <span id="bridge-status-text">Checking...</span>
+                    </div>
+
+                    <div class="form-group">
+                      <label for="cep-path-input">CEP Extensions Path</label>
+                      <div class="cep-path-row">
+                        <input type="text" id="cep-path-input" placeholder="Not set" readonly>
+                        <button id="cep-browse-btn" class="btn btn-secondary btn-small">Browse</button>
+                      </div>
+                      <p class="help-text">Default location where Adobe looks for CEP extensions.</p>
+                    </div>
+
+                    <div class="settings-actions">
+                      <button id="cep-install-btn" class="btn btn-primary btn-small">Install CEP Bridge</button>
+                      <button id="cep-reset-btn" class="btn btn-secondary btn-small">Reset Path</button>
+                    </div>
+                  </div>
+
+                  <div id="uxp-bridge-panel" class="hidden">
+                    <p class="help-text">The UXP plugin runs natively inside Premiere Pro 25.6+ alongside Adobe's modern plugin platform. Install it below, then open Plugins &gt; SmoothyEdit UXP in Premiere (or load this folder in Adobe UXP Developer Tool).</p>
+
+                    <div class="bridge-status-row">
+                      <span class="connection-dot" id="uxp-status-dot"></span>
+                      <span id="uxp-status-text">Checking...</span>
+                    </div>
+
+                    <div class="form-group">
+                      <label for="uxp-path-input">UXP Plugin Path</label>
+                      <div class="cep-path-row">
+                        <input type="text" id="uxp-path-input" placeholder="Not installed" readonly>
+                        <button id="uxp-open-folder-btn" class="btn btn-secondary btn-small" type="button">Open Folder</button>
+                      </div>
+                      <p class="help-text" id="uxp-package-hint">Adobe UXP External Plugins folder (also exports a .ccx installer).</p>
+                    </div>
+
+                    <div class="settings-actions">
+                      <button id="uxp-install-btn" class="btn btn-primary btn-small" type="button">Install UXP Plugin</button>
+                    </div>
                   </div>
                 </div>
               </div>

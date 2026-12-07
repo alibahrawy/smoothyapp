@@ -74,6 +74,7 @@ export class LocalAudioService {
   private outputs = new Map<string, AudioOutput>();
   private sources = new Map<string, AudioOutput>();
   private separated = new Map<string, AudioOutput[]>();
+  private jobFolders: Array<{ folder: string; ids: string[] }> = [];
   private session?: string;
   private ready = false;
   private comparison?: AudioOutput;
@@ -114,7 +115,7 @@ export class LocalAudioService {
     this.located = true;
   }
   async state() {
-    await this.locateRuntime();
+    try { await this.locateRuntime(); } catch { this.ready = false; }
     const desired = await this.desiredBackend();
     try {
       const marker = JSON.parse(await fs.readFile(path.join(this.deps.root, 'ready-v2'),'utf8'));
@@ -151,12 +152,21 @@ export class LocalAudioService {
           if (!(duration > 0.05)) throw new Error('Audio time range is empty. Check from/to.');
           trimArgs.push('-t', String(duration));
         }
-        await this.run(this.deps.ffmpeg, ['-nostdin','-v','error',...trimArgs,'-i',validated,'-map','0:a:0','-vn','-ac','2','-ar','44100','-c:a','pcm_s16le',wav],signal,progress);
+        await this.run(this.deps.ffmpeg, ['-nostdin','-v','error',...trimArgs,'-i',validated,'-map','0:a:0','-vn','-ac','2','-ar','44100','-c:a','pcm_s24le',wav],signal,progress);
         signal.throwIfAborted(); await this.validateWav(wav); signal.throwIfAborted();
         const source: AudioOutput = {id:randomUUID(),label:'Original',kind:'original',file:wav};
         // Publish only after decoding succeeds. A failed/canceled replacement keeps
-        // the previous selection, outputs and comparison usable.
+        // the previous selection, outputs and comparison usable. Clean up replaced
+        // source folders so repeated selections do not leak gigabytes of WAVs.
+        const staleFolders = new Set<string>();
+        const activeComparisonDir = this.comparison ? path.dirname(this.comparison.file) : null;
+        for (const prev of this.sources.values()) {
+          const dir = path.dirname(prev.file);
+          if (dir !== folder && dir !== activeComparisonDir) staleFolders.add(dir);
+          if (prev.id !== this.comparison?.id) this.outputs.delete(prev.id);
+        }
         this.sources.clear(); this.separated.clear(); this.sources.set(source.id,source); this.outputs.set(source.id,source);
+        for (const dir of staleFolders) void fs.rm(dir, { recursive: true, force: true }).catch(() => {});
         return {...this.publicOutput(source),name:path.basename(validated)};
       } catch (error) { await fs.rm(folder,{recursive:true,force:true}).catch(()=>{}); throw error; }
     });
@@ -250,6 +260,18 @@ export class LocalAudioService {
         signal.throwIfAborted();
         outputs.forEach(output => this.outputs.set(output.id,output));
         if (mode === 'separate') this.separated.set(source.id,outputs);
+        this.jobFolders.push({ folder, ids: outputs.map(output => output.id) });
+        if (this.jobFolders.length > 4) {
+          const protectedIds = new Set<string>();
+          for (const sep of this.separated.values()) for (const item of sep) protectedIds.add(item.id);
+          while (this.jobFolders.length > 4) {
+            const idx = this.jobFolders.findIndex(entry => entry.ids.every(id => !protectedIds.has(id)));
+            if (idx === -1) break;
+            const [stale] = this.jobFolders.splice(idx, 1);
+            for (const id of stale.ids) this.outputs.delete(id);
+            void fs.rm(stale.folder, { recursive: true, force: true }).catch(() => {});
+          }
+        }
         this.comparison = source;
         if (mode === 'denoise') {
           this.track('audio_noise_remove');
@@ -278,7 +300,7 @@ export class LocalAudioService {
       if (residual && strength < 100) {
         const keepResidual = (100 - strength) / 100;
         const graph = `[1:a]volume=${keepResidual.toFixed(4)}[n];[0:a][n]amix=inputs=2:duration=first:dropout_transition=0:normalize=0`;
-        await this.run(this.deps.ffmpeg, ['-nostdin','-v','error','-y','-i',output.file,'-i',residual.file,'-filter_complex',graph,'-c:a','pcm_s16le',temporary], new AbortController().signal, () => {});
+        await this.run(this.deps.ffmpeg, ['-nostdin','-v','error','-y','-i',output.file,'-i',residual.file,'-filter_complex',graph,'-c:a','pcm_s24le',temporary], new AbortController().signal, () => {});
         await this.validateWav(temporary);
       } else {
         await fs.copyFile(output.file,temporary);

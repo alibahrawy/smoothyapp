@@ -175,18 +175,60 @@ export function createLocalAudioPlayer(host, { preview, save, error, onCleanVoic
     renderTransport();
   }
 
-  function renderTransport() {
-    playButton.innerHTML = icon(playing || starting ? 'pause' : 'play');
-    playButton.setAttribute('aria-label', playing || starting ? 'Pause audio' : 'Play audio');
-    playButton.setAttribute('aria-busy', String(starting));
-    playButton.disabled = !activeTracks().length || busy;
-    seek.max = String(duration);
-    seek.value = String(Math.min(time, duration));
-    seek.disabled = !duration || busy;
+  const currentEl = $('.cleanup-current');
+  const durationEl = $('.cleanup-duration');
+  let lastPlayIcon = null;
+  let lastBusyAttr = null;
+  let lastPlayDisabled = null;
+  let lastSeekMax = null;
+  let lastSeekDisabled = null;
+  let lastCurrentText = '';
+  let lastDurationText = '';
+
+  function renderTransport(progressOnly = false) {
+    const clamped = Math.min(time, duration);
+    seek.value = String(clamped);
     seek.style.setProperty('--position', `${duration ? (time / duration) * 100 : 0}%`);
-    seek.setAttribute('aria-valuetext', `${formatTime(time)} of ${formatTime(duration)}`);
-    $('.cleanup-current').textContent = formatTime(time);
-    $('.cleanup-duration').textContent = formatTime(duration);
+    const currentText = formatTime(time);
+    const durationText = formatTime(duration);
+    if (currentText !== lastCurrentText) {
+      lastCurrentText = currentText;
+      currentEl.textContent = currentText;
+      seek.setAttribute('aria-valuetext', `${currentText} of ${durationText}`);
+    }
+    if (durationText !== lastDurationText) {
+      lastDurationText = durationText;
+      durationEl.textContent = durationText;
+      seek.setAttribute('aria-valuetext', `${currentText} of ${durationText}`);
+    }
+    if (progressOnly) return;
+
+    const iconName = playing || starting ? 'pause' : 'play';
+    if (iconName !== lastPlayIcon) {
+      lastPlayIcon = iconName;
+      playButton.innerHTML = icon(iconName);
+      playButton.setAttribute('aria-label', iconName === 'pause' ? 'Pause audio' : 'Play audio');
+    }
+    const busyStr = String(starting);
+    if (busyStr !== lastBusyAttr) {
+      lastBusyAttr = busyStr;
+      playButton.setAttribute('aria-busy', busyStr);
+    }
+    const playDisabled = !activeTracks().length || busy;
+    if (playDisabled !== lastPlayDisabled) {
+      lastPlayDisabled = playDisabled;
+      playButton.disabled = playDisabled;
+    }
+    const maxStr = String(duration);
+    if (maxStr !== lastSeekMax) {
+      lastSeekMax = maxStr;
+      seek.max = maxStr;
+    }
+    const seekDisabled = !duration || busy;
+    if (seekDisabled !== lastSeekDisabled) {
+      lastSeekDisabled = seekDisabled;
+      seek.disabled = seekDisabled;
+    }
   }
 
   function renderPanels() {
@@ -285,7 +327,7 @@ export function createLocalAudioPlayer(host, { preview, save, error, onCleanVoic
       }
       lastSync = now;
     }
-    renderTransport();
+    renderTransport(true);
     frame = requestAnimationFrame(tick);
   }
 

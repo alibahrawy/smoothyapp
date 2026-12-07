@@ -20,10 +20,22 @@ export async function registerAudioLibrary(deps: {
   const bundled = path.join(process.resourcesPath || '', 'sfx');
   const sfx = new SfxLibrary(await fs.stat(path.join(bundled, 'library.json')).then(() => bundled, () => path.join(app.getAppPath(), 'resources', 'sfx')), path.join(library.folder, 'Sound Effects'));
   const sfxReady = sfx.load().then(() => true, error => { console.error('[SFX Library]', error); return false; });
-  const community = new AudioFavorites(deps.store, () => deps.window()?.webContents.send('audio-community-changed', community.snapshot()));
-  const communityTimer = setInterval(() => { void community.sync(); void community.refresh(); }, 5 * 60000);
-  communityTimer.unref();
-  if (community.snapshot().pending) void community.sync();
+  const community = new AudioFavorites(deps.store, () => {
+    const win = deps.window();
+    if (win && !(typeof win.isDestroyed === 'function' && win.isDestroyed())) {
+      win.webContents.send('audio-community-changed', community.snapshot());
+    }
+  });
+  let communityTimer: ReturnType<typeof setInterval> | undefined;
+  const ensureCommunityPolling = () => {
+    if (communityTimer) return;
+    communityTimer = setInterval(() => { void community.sync(); void community.refresh(); }, 5 * 60000);
+    communityTimer.unref();
+  };
+  if (community.snapshot().pending) {
+    ensureCommunityPolling();
+    void community.sync();
+  }
   let download: { controller: AbortController; committed: boolean } | undefined;
   let timer: ReturnType<typeof setInterval> | undefined;
   let polling = false;
@@ -49,7 +61,7 @@ export async function registerAudioLibrary(deps: {
     } catch { return new Response('', { status: 404, headers: { 'cache-control': 'no-store' } }); }
   });
   ipcMain.handle('audio-library-state', () => ({ success: true, ...library.snapshot(), watchFolder: library.watchFolder || folder() }));
-  ipcMain.handle('audio-community-state', () => { void community.refresh(); return { success: true, ...community.snapshot() }; });
+  ipcMain.handle('audio-community-state', () => { ensureCommunityPolling(); void community.refresh(); return { success: true, ...community.snapshot() }; });
   ipcMain.handle('audio-favorite-sharing', (_, enabled) => result(async () => community.setSharing(enabled)));
   ipcMain.handle('audio-favorite-set', (_, input) => result(async () => {
     if (typeof input?.active !== 'boolean') throw new Error('Choose a favorite state.');
@@ -158,6 +170,6 @@ export async function registerAudioLibrary(deps: {
     return { imported: true, nle:imported.nle || editor };
   }));
   ipcMain.handle('audio-library-show-folder', () => result(async () => { await shell.openPath(library.folder); return {}; }));
-  app.on('before-quit', () => { stop(); clearInterval(communityTimer); download?.controller.abort(); });
+  app.on('before-quit', () => { stop(); if (communityTimer) clearInterval(communityTimer); download?.controller.abort(); });
   return { library, archive, notify };
 }

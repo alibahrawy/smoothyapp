@@ -9,7 +9,7 @@
   'use strict';
 
   const csInterface = new CSInterface();
-  const HOST_SCRIPT_VERSION = '20261124-caption-styles-v45';
+  const HOST_SCRIPT_VERSION = '20261201-premiere-mcp-v46';
   const MARKER_PAYLOAD_CHUNK_SIZE = 8000;
   let ws = null;
   let isConnected = false;
@@ -127,10 +127,12 @@
   function ensureHostScriptLoaded(callback) {
     // Re-read host.jsx before each call that needs it, so an edit is picked up
     // after the panel reloads once, without requiring a Premiere restart.
+    const extDir = csInterface.getSystemPath(SystemPath.EXTENSION).replace(/\\/g, '/');
     const hostScriptPath = JSON.stringify(getHostScriptPath());
     const script = [
       'var __smoothyHostLoadResult = "";',
       'try {',
+      '  $.global.SMOOTHY_CEP_JSX_DIR = ' + JSON.stringify(extDir + '/jsx') + ';',
       '  $.evalFile(' + hostScriptPath + ');',
       '  if (typeof getSmoothyCepHostVersion === "function") {',
       '    __smoothyHostLoadResult = getSmoothyCepHostVersion();',
@@ -249,6 +251,9 @@
       case 'captureShortsCutPreset':
         runShortsCutsHost('captureShortsCutPreset', {}, 'shortsCutPresetCaptured', data.requestId);
         break;
+      case 'premiereCommand':
+        runStagedHostCommand('smoothyPremiereCommand', 'premiereCommandResult', data);
+        break;
     }
   }
 
@@ -273,7 +278,7 @@
       if (!loadResult.success) { reply({ success: false, error: loadResult.error }); return; }
       const guard = 'try { $.evalFile(' + JSON.stringify(getHostScriptPath()) + '); ' +
         'if (getSmoothyCepHostVersion() !== ' + JSON.stringify(HOST_SCRIPT_VERSION) + ') { JSON.stringify({success:false,error:"Reopen the updated SmoothyEdit panel."}); } else { ';
-      const finish = ' } } catch(e) { JSON.stringify({success:false,error:e.message}); }';
+      const finish = ' } } catch(e) { (typeof JSON !== "undefined" ? JSON.stringify({success:false,error:e.message || String(e)}) : "{\\"success\\":false,\\"error\\":\\"Premiere host script failed.\\"}"); }';
       const finishReply = result => {
         try {
           const parsed = JSON.parse(result);
@@ -307,14 +312,27 @@
     });
   }
 
-  // Stages a large JSON payload in small evalScript chunks, then reloads
-  // host.jsx and calls hostFunction(payloadJSON) in the same evalScript.
-  function runStagedHostCommand(hostFunction, responseType, data) {
-    const reply = result => send(Object.assign({}, result, { type: responseType, requestId: data.requestId }));
+  // Serialize staged host commands so concurrent requests cannot overwrite
+  // $.global.SMOOTHY_STAGED_PAYLOAD mid-transfer.
+  const stagedCommandQueue = [];
+  let stagedCommandRunning = false;
+
+  function drainStagedCommandQueue() {
+    if (stagedCommandRunning || !stagedCommandQueue.length) return;
+    stagedCommandRunning = true;
+    const job = stagedCommandQueue.shift();
+    const done = () => {
+      stagedCommandRunning = false;
+      drainStagedCommandQueue();
+    };
+    const reply = result => {
+      try { send(Object.assign({}, result, { type: job.responseType, requestId: job.data.requestId })); }
+      finally { done(); }
+    };
     const isOk = value => value === 'OK' || value === '"OK"';
     ensureHostScriptLoaded(loadResult => {
       if (!loadResult.success) { reply({ success: false, error: loadResult.error }); return; }
-      const encoded = encodeURIComponent(JSON.stringify(data));
+      const encoded = encodeURIComponent(JSON.stringify(job.data));
       csInterface.evalScript('$.global.SMOOTHY_STAGED_PAYLOAD = ""; "OK";', result => {
         if (!isOk(result)) { reply({ success: false, error: 'Could not stage the Premiere request.' }); return; }
         let position = 0;
@@ -333,8 +351,8 @@
             '$.global.SMOOTHY_STAGED_PAYLOAD = ""; ' +
             'JSON.stringify({success:false,error:"Reopen the updated SmoothyEdit panel and try again."}); ' +
             '} else { var __payload = $.global.SMOOTHY_STAGED_PAYLOAD; $.global.SMOOTHY_STAGED_PAYLOAD = ""; ' +
-            hostFunction + '(decodeURIComponent(__payload)); } ' +
-            '} catch(e) { $.global.SMOOTHY_STAGED_PAYLOAD = ""; JSON.stringify({success:false,error:e.message || String(e)}); }';
+            job.hostFunction + '(decodeURIComponent(__payload)); } ' +
+            '} catch(e) { $.global.SMOOTHY_STAGED_PAYLOAD = ""; (typeof JSON !== "undefined" ? JSON.stringify({success:false,error:e.message || String(e)}) : "{\\"success\\":false,\\"error\\":\\"Premiere host script failed.\\"}"); }';
           csInterface.evalScript(script, result => {
             try { reply(JSON.parse(result)); }
             catch (error) { reply({ success: false, error: 'Premiere did not return a valid response. ' + String(result).slice(0, 200) }); }
@@ -343,6 +361,13 @@
         append();
       });
     });
+  }
+
+  // Stages a large JSON payload in small evalScript chunks, then reloads
+  // host.jsx and calls hostFunction(payloadJSON) in the same evalScript.
+  function runStagedHostCommand(hostFunction, responseType, data) {
+    stagedCommandQueue.push({ hostFunction: hostFunction, responseType: responseType, data: data });
+    drainStagedCommandQueue();
   }
 
   function runMulticamHostCommand(hostFunction, responseType, data) {

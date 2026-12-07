@@ -245,9 +245,11 @@ function initDevPreview() {
       if (kind === 'pro') showPro(payload); else showSocial(payload);
     });
   }
+  const isDevTabOpen = () => Boolean(document.getElementById('tab-logs')?.classList.contains('active'));
   document.querySelector('.nav-item[data-tab="logs"]')?.addEventListener('click', () => void refresh());
-  window.addEventListener('focus', () => void refresh());
-  void refresh();
+  window.addEventListener?.('smoothy:tab-change', (event) => { if (event.detail?.tab === 'logs') void refresh(); });
+  window.addEventListener?.('focus', () => { if (isDevTabOpen()) void refresh(); });
+  if (isDevTabOpen()) void refresh();
 }
 
 /** Shown once checkout succeeds and the app has confirmed the new plan. */

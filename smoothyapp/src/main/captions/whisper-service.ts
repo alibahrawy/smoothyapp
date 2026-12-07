@@ -219,9 +219,14 @@ function segmentsToChunks(segments: CliSegment[]): TranscriptionChunk[] {
       }));
 
     if (tokens.length > 0) {
-      for (const tok of tokens) {
-        // Tokens can be sub-word pieces; text is usually space-prefixed.
-        const isNewWord = /^\s/.test(tok.text) || chunks.length === 0;
+      // Scripts without spaces between words (CJK, Hiragana, Katakana, Hangul, Thai)
+      // should not be glued into a single giant chunk.
+      const NO_SPACE_SCRIPT = /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\u0e00-\u0e7f]/;
+      for (let tokIdx = 0; tokIdx < tokens.length; tokIdx++) {
+        const tok = tokens[tokIdx];
+        // Tokens can be sub-word pieces; space-delimited scripts prefix new words
+        // with whitespace, while segment starts and CJK/Thai tokens begin new chunks.
+        const isNewWord = tokIdx === 0 || /^\s/.test(tok.text) || chunks.length === 0 || NO_SPACE_SCRIPT.test(tok.text);
         let text = tok.text.trim();
         if (!text) continue;
 
@@ -365,8 +370,9 @@ export async function transcribe(
 
       child.stdout.on('data', (d) => reportProgress(d.toString()));
       child.stderr.on('data', (d) => {
-        stderr += d.toString();
-        reportProgress(d.toString());
+        const text = d.toString();
+        stderr = (stderr + text).slice(-16_384);
+        reportProgress(text);
       });
 
       child.on('error', (err) => {
@@ -393,9 +399,6 @@ export async function transcribe(
           }
           cleanup();
           resolve(raw);
-        } else if (cancelled) {
-          cleanup();
-          reject(new Error('TRANSCRIPTION_CANCELLED'));
         } else {
           cleanup();
           const tail = stderr.split(/\r?\n/).filter(Boolean).slice(-4).join(' | ');

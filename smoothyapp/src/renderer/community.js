@@ -234,8 +234,12 @@ export function initCommunity({ signIn, openSettings } = {}) {
     return `${days} day${days === 1 ? '' : 's'}`;
   }
 
+  let renderDirty = false;
+
   function render() {
     if (!state) return;
+    if (!active()) { renderDirty = true; return; }
+    renderDirty = false;
     const messages = state.messages || [];
     const stick = feed ? feed.scrollHeight - feed.scrollTop - feed.clientHeight < 90 : true;
     if (feed) {
@@ -448,6 +452,7 @@ export function initCommunity({ signIn, openSettings } = {}) {
       const observer = new MutationObserver(() => {
         if (active()) {
           store.set(JOINED_KEY, '1');
+          if (renderDirty) render();
           markRead();
           void connect();
         } else {

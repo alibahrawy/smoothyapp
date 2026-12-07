@@ -3,7 +3,7 @@
  * Tuned to match node-vad output as closely as possible
  */
 
-import fs from 'fs';
+import { calculateRMS, readWavFile } from './wav-utils';
 
 export interface SpeechSegment {
   start: number;
@@ -25,92 +25,31 @@ const MIN_SPEECH_DURATION_MS = 100;   // Match node-vad default
 const MAX_SILENCE_BRIDGE_MS = 300;    // Match node-vad default
 const POST_MERGE_GAP_MS = 500;        // Additional merging pass
 
-function readWavFile(filePath: string): Int16Array {
-  const buffer = fs.readFileSync(filePath);
-
-  // Parse WAV header
-  const riff = buffer.toString('ascii', 0, 4);
-  if (riff !== 'RIFF') {
-    throw new Error('Not a valid WAV file');
-  }
-
-  // Find data chunk
-  let dataOffset = 12;
-  while (dataOffset < buffer.length - 8) {
-    const chunkId = buffer.toString('ascii', dataOffset, dataOffset + 4);
-    const chunkSize = buffer.readUInt32LE(dataOffset + 4);
-
-    if (chunkId === 'data') {
-      dataOffset += 8;
-      break;
-    }
-    dataOffset += 8 + chunkSize;
-  }
-
-  // Read PCM data as 16-bit signed integers
-  const dataLength = Math.floor((buffer.length - dataOffset) / 2);
-  const samples = new Int16Array(dataLength);
-
-  for (let i = 0; i < dataLength; i++) {
-    samples[i] = buffer.readInt16LE(dataOffset + i * 2);
-  }
-
-  return samples;
-}
-
-function calculateRMS(samples: Int16Array, start: number, length: number): number {
-  let sum = 0;
-  const end = Math.min(start + length, samples.length);
-  const count = end - start;
-
-  if (count <= 0) return 0;
-
-  for (let i = start; i < end; i++) {
-    const normalized = samples[i] / 32768;
-    sum += normalized * normalized;
-  }
-
-  return Math.sqrt(sum / count);
-}
-
 /**
- * Estimate the noise floor of the audio (bottom 10th percentile of frame energies)
+ * Compute per-frame RMS energies once and derive an adaptive speech threshold
+ * (noise floor + dynamic range analysis).
  */
-function estimateNoiseFloor(samples: Int16Array): number {
-  const frameEnergies: number[] = [];
+async function analyzeFramesAndThreshold(
+  samples: Int16Array,
+  aggressiveness: number,
+  signal?: AbortSignal
+): Promise<{ threshold: number; frameEnergies: Float32Array }> {
+  const frameCount = Math.ceil(samples.length / FRAME_SIZE);
+  const frameEnergies = new Float32Array(frameCount);
 
-  for (let i = 0; i < samples.length; i += FRAME_SIZE) {
-    const rms = calculateRMS(samples, i, FRAME_SIZE);
-    frameEnergies.push(rms);
+  for (let frameIdx = 0, i = 0; i < samples.length; frameIdx++, i += FRAME_SIZE) {
+    if (frameIdx % 1024 === 0) { await new Promise<void>(resolve => setImmediate(resolve)); signal?.throwIfAborted(); }
+    frameEnergies[frameIdx] = calculateRMS(samples, i, FRAME_SIZE);
   }
 
-  // Sort and get 10th percentile
-  frameEnergies.sort((a, b) => a - b);
-  const idx = Math.floor(frameEnergies.length * 0.1);
-  return frameEnergies[idx] || 0.001;
-}
-
-/**
- * Estimate speech threshold based on audio characteristics
- * Uses adaptive thresholding: noise floor + dynamic range analysis
- */
-async function estimateSpeechThreshold(samples: Int16Array, aggressiveness: number, signal?: AbortSignal): Promise<number> {
-  const frameEnergies: number[] = [];
-
-  for (let i = 0; i < samples.length; i += FRAME_SIZE) {
-    if (i % (FRAME_SIZE * 1024) === 0) { await new Promise<void>(resolve => setImmediate(resolve)); signal?.throwIfAborted(); }
-    const rms = calculateRMS(samples, i, FRAME_SIZE);
-    frameEnergies.push(rms);
-  }
-
-  frameEnergies.sort((a, b) => a - b);
+  const sorted = Float32Array.from(frameEnergies).sort();
 
   // Get noise floor (10th percentile) and speech level estimate (70th percentile)
-  const noiseFloorIdx = Math.floor(frameEnergies.length * 0.1);
-  const speechLevelIdx = Math.floor(frameEnergies.length * 0.7);
+  const noiseFloorIdx = Math.floor(sorted.length * 0.1);
+  const speechLevelIdx = Math.floor(sorted.length * 0.7);
 
-  const noiseFloor = frameEnergies[noiseFloorIdx] || 0.001;
-  const speechLevel = frameEnergies[speechLevelIdx] || 0.01;
+  const noiseFloor = sorted[noiseFloorIdx] || 0.001;
+  const speechLevel = sorted[speechLevelIdx] || 0.01;
 
   // Calculate threshold as a point between noise and speech
   // Aggressiveness 0-3: less aggressive = lower threshold (more sensitive)
@@ -128,7 +67,7 @@ async function estimateSpeechThreshold(samples: Int16Array, aggressiveness: numb
   threshold = Math.max(threshold, 0.005);  // Don't go below absolute minimum
   threshold = Math.min(threshold, 0.03);   // Don't go above absolute maximum
 
-  return threshold;
+  return { threshold, frameEnergies };
 }
 
 async function detectSpeech(
@@ -137,8 +76,8 @@ async function detectSpeech(
   aggressiveness: number = 3,
   signal?: AbortSignal
 ): Promise<SpeechSegment[]> {
-  // Use adaptive threshold based on audio characteristics
-  const threshold = await estimateSpeechThreshold(samples, aggressiveness, signal);
+  // Compute frame energies once and reuse them for speech segmentation.
+  const { threshold, frameEnergies } = await analyzeFramesAndThreshold(samples, aggressiveness, signal);
   console.log(`    Adaptive threshold: ${threshold.toFixed(4)}`);
 
   const segments: SpeechSegment[] = [];
@@ -153,9 +92,9 @@ async function detectSpeech(
   const frameDurationMs = (FRAME_SIZE / SAMPLE_RATE) * 1000;
   const maxSilenceFrames = Math.ceil(MAX_SILENCE_BRIDGE_MS / frameDurationMs);
 
-  for (let i = 0; i < samples.length; i += FRAME_SIZE) {
-    if (i % (FRAME_SIZE * 1024) === 0) { await new Promise<void>(resolve => setImmediate(resolve)); signal?.throwIfAborted(); }
-    const rms = calculateRMS(samples, i, FRAME_SIZE);
+  for (let frameIdx = 0, i = 0; i < samples.length; frameIdx++, i += FRAME_SIZE) {
+    if (frameIdx % 4096 === 0) { await new Promise<void>(resolve => setImmediate(resolve)); signal?.throwIfAborted(); }
+    const rms = frameEnergies[frameIdx];
     const isSpeech = rms > threshold;
 
     if (isSpeech) {

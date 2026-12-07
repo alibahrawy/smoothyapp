@@ -21,8 +21,34 @@ const store = new Store();
 
 let websocket: any = null;
 let isConnected = false;
-let reconnectTimer: any = null;
+let isConnecting = false;
+let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let reconnectAttempt = 0;
 let connectionToken: string | null = null;
+const RECONNECT_DELAYS_MS = [5_000, 10_000, 20_000, 30_000, 60_000];
+
+function clearReconnectTimer() {
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+}
+
+function scheduleReconnect() {
+  if (reconnectTimer || isConnected || isConnecting || !connectionToken) return;
+  const delay = RECONNECT_DELAYS_MS[Math.min(reconnectAttempt, RECONNECT_DELAYS_MS.length - 1)];
+  reconnectAttempt++;
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    if (!isConnected && !isConnecting && connectionToken) {
+      console.log('[Website] Attempting reconnect...');
+      void connectToWebsite().then((ok) => {
+        if (!ok) scheduleReconnect();
+      });
+    }
+  }, delay);
+  reconnectTimer.unref?.();
+}
 
 // Callbacks
 let callbacks = {
@@ -89,6 +115,15 @@ function connectToWebsiteAt(index: number): Promise<boolean> {
       return;
     }
 
+    if (index === 0 && isConnecting) {
+      resolve(false);
+      return;
+    }
+    if (index === 0) {
+      clearReconnectTimer();
+      isConnecting = true;
+    }
+
     let settled = false;
     let authenticated = false;
     let timeout: NodeJS.Timeout | null = null;
@@ -128,13 +163,11 @@ function connectToWebsiteAt(index: number): Promise<boolean> {
       }
 
       if (success) {
+        isConnecting = false;
         isConnected = true;
+        reconnectAttempt = 0;
+        clearReconnectTimer();
         callbacks.onConnectionChange(true);
-
-        if (reconnectTimer) {
-          clearInterval(reconnectTimer);
-          reconnectTimer = null;
-        }
 
         resolve(true);
         return;
@@ -146,6 +179,7 @@ function connectToWebsiteAt(index: number): Promise<boolean> {
         return;
       }
 
+      isConnecting = false;
       isConnected = false;
       callbacks.onConnectionChange(false);
       resolve(false);
@@ -212,15 +246,8 @@ function connectToWebsiteAt(index: number): Promise<boolean> {
           return;
         }
 
-        // Auto-reconnect after 5 seconds
-        if (!reconnectTimer) {
-          reconnectTimer = setInterval(() => {
-            if (!isConnected && connectionToken) {
-              console.log('[Website] Attempting reconnect...');
-              connectToWebsite();
-            }
-          }, 5000);
-        }
+        // Auto-reconnect with exponential backoff
+        scheduleReconnect();
       });
 
       socket.on('error', (err: Error) => {
@@ -236,10 +263,9 @@ function connectToWebsiteAt(index: number): Promise<boolean> {
 }
 
 export function disconnectFromWebsite(): void {
-  if (reconnectTimer) {
-    clearInterval(reconnectTimer);
-    reconnectTimer = null;
-  }
+  clearReconnectTimer();
+  reconnectAttempt = 0;
+  isConnecting = false;
 
   if (websocket) {
     try {
@@ -313,7 +339,8 @@ export async function fetchUserTheme(): Promise<string | null> {
   for (const apiUrl of API_URLS) {
     try {
       const response = await fetch(`${apiUrl}/api/user/theme`, {
-        headers
+        headers,
+        signal: AbortSignal.timeout(10_000)
       });
 
       if (!response.ok) {
@@ -347,6 +374,7 @@ export async function saveUserTheme(theme: string): Promise<boolean> {
       const response = await fetch(`${apiUrl}/api/user/theme`, {
         method: 'PUT',
         headers,
+        signal: AbortSignal.timeout(10_000),
         body: JSON.stringify({ theme })
       });
 

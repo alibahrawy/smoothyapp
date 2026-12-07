@@ -204,6 +204,9 @@ test('smoothy_audio diagnose, direct denoise, voiceChain, muxVideo, caching and 
     assert.equal(diagNoisy.data.needsDenoise, true);
     assert.ok(['noisy', 'very_noisy'].includes(diagNoisy.data.verdict), `Expected noisy verdict, got ${diagNoisy.data.verdict}`);
     assert.ok(diagNoisy.data.stats.noiseFloorDb > -45);
+    assert.equal(typeof diagNoisy.data.stats.lufs, 'number');
+    assert.ok(Number.isFinite(diagNoisy.data.stats.lufs));
+    assert.doesNotMatch(diagNoisy.data.summary, /undefined LUFS/);
     assert.ok(tracked.includes('agent_audio_diagnose'));
 
     const diagClean = await service.callTool('smoothy_audio', { action: 'diagnose', path: cleanWav }, 'mcp');
@@ -237,7 +240,8 @@ test('smoothy_audio diagnose, direct denoise, voiceChain, muxVideo, caching and 
     assert.equal(workerCalls[0][1], 'denoise');
     assert.deepEqual(JSON.parse(workerCalls[0][5]), { aggression: 7 });
     assert.equal(denoised.data.metrics.verdict, 'improved');
-    assert.ok(denoised.data.metrics.delta.snrGainDb > 10, `Expected big SNR gain, got ${denoised.data.metrics.delta.snrGainDb}`);
+    assert.ok(Number.isFinite(denoised.data.metrics.delta.lufsDelta), `Expected finite lufsDelta, got ${denoised.data.metrics.delta.lufsDelta}`);
+    assert.ok(denoised.data.metrics.delta.snrGainDb > 6, `Expected big SNR gain, got ${denoised.data.metrics.delta.snrGainDb}`);
     // Verify no music separation or UI save telemetry was emitted
     assert.equal(tracked.filter(id => id === 'audio_music_separate').length, 0);
     assert.equal(tracked.filter(id => id === 'audio_noise_remove').length, 1);

@@ -1,7 +1,8 @@
 /**
- * WebSocket Server - Communicates with the Premiere Pro CEP bridge plugin.
+ * WebSocket Server - Communicates with the selected Premiere Pro bridge plugin (CEP or UXP).
  *
- * The UXP plugin was removed in v1.3.3; the CEP extension is the only bridge.
+ * SmoothyApp strictly separates CEP and UXP: only the single plugin mode chosen
+ * in Settings receives commands and reports sequence state.
  */
 
 import { runVad } from './autocut/vad-runner';
@@ -9,7 +10,7 @@ import { generateShotDecisions } from './autocut/decision-engine';
 import { runPremiereMulticam } from './autocut/premiere-multicam';
 import { extractAudioTrack, stitchTimelineAudio, cleanupTempFile, resetAudioExtractionCancel, cancelAudioExtraction } from './autocut/audio-extractor';
 import type { TimelineAudioClip } from './autocut/audio-extractor';
-import { combineAudioTracks, analyzeSilence, cleanupTempFile as cleanupSilenceTemp, alignSegmentsToFrames } from './autocut/silence-detector';
+import { combineAudioTracks, analyzeSilence } from './autocut/silence-detector';
 import { generateSilenceRemovalXML } from './autocut/silence-xml-generator';
 import { detectRepeatedTakes, normalizeRetakeSensitivity, type RetakeTranscriber, type RemovedRetake } from './autocut/retake-detector';
 import path from 'path';
@@ -35,12 +36,15 @@ export function setBridgeToken(token: string | null): void {
   bridgeToken = token && token.trim() ? token.trim() : null;
 }
 
+export type PremiereBridgeMode = 'cep' | 'uxp';
+
+let premiereBridgeMode: PremiereBridgeMode = 'cep';
 let wss: any = null;
 let pluginSocket: any = null;
 let pluginSocketType: string | null = null;
 const pluginSockets: Record<string, any> = {};
-const pluginVersions: Record<string, string> = {};
 const pluginProtocols: Record<string, number> = {};
+const pluginVersions: Record<string, string> = {};
 let isConnected = false;
 let currentSequenceInfo: any = null;
 
@@ -64,11 +68,51 @@ export function getSequenceInfo() {
   return currentSequenceInfo;
 }
 
+export function getPremiereBridgeMode(): PremiereBridgeMode {
+  return premiereBridgeMode;
+}
+
+export function getPremiereBridgeRuntimeStatus() {
+  return {
+    mode: premiereBridgeMode,
+    connected: isConnected,
+    activeType: pluginSocketType,
+    activeVersion: pluginSocketType ? pluginVersions[pluginSocketType] || null : null,
+    cepConnected: isOpenSocket(pluginSockets.cep),
+    uxpConnected: isOpenSocket(pluginSockets.uxp),
+    cepVersion: pluginVersions.cep || null,
+    uxpVersion: pluginVersions.uxp || null
+  };
+}
+
+export function setPremiereBridgeMode(mode: PremiereBridgeMode): PremiereBridgeMode {
+  const next: PremiereBridgeMode = mode === 'uxp' ? 'uxp' : 'cep';
+  const previousSocket = pluginSocket;
+  const previousConnected = isConnected;
+  premiereBridgeMode = next;
+  selectActivePluginSocket();
+  if (previousSocket !== pluginSocket || previousConnected !== isConnected) {
+    if (previousSocket && previousSocket !== pluginSocket) {
+      bridgeRequests.disconnect();
+    }
+    currentSequenceInfo = null;
+    callbacks.onSequenceInfo(null);
+    callbacks.onConnectionChange(isConnected);
+    if (isConnected) {
+      requestSequenceInfo();
+    }
+  }
+  return premiereBridgeMode;
+}
+
 function sendToPlugin(message: any) {
   const target = selectPluginSocketForMessage(message);
   if (target && target.socket.readyState === WebSocket.OPEN) {
     if (message.requestId && (pluginProtocols[target.type] || 0) < 2) {
-      throw new Error('Restart Premiere and reopen Window → Extensions → SmoothyEdit to load the updated bridge.');
+      const hint = target.type === 'uxp'
+        ? 'Reload SmoothyEdit UXP in Premiere (Plugins → SmoothyEdit UXP) to load the updated bridge.'
+        : 'Restart Premiere and reopen Window → Extensions → SmoothyEdit to load the updated bridge.';
+      throw new Error(hint);
     }
     pluginSocket = target.socket;
     pluginSocketType = target.type;
@@ -81,11 +125,33 @@ function sendToPlugin(message: any) {
 }
 
 function isOpenSocket(socket: any) {
-  return socket && socket.readyState === WebSocket.OPEN;
+  return Boolean(socket && socket.readyState === WebSocket.OPEN);
+}
+
+function isSocketTypeAllowedInMode(type: string): boolean {
+  if (premiereBridgeMode === 'uxp') return type === 'uxp';
+  return type === 'cep' || type === 'unknown';
+}
+
+function getRegisteredTypeForSocket(ws: any): string | null {
+  for (const [type, sock] of Object.entries(pluginSockets)) {
+    if (sock === ws) return type;
+  }
+  return null;
+}
+
+function isDisallowedSocket(ws: any): boolean {
+  if (!ws) return false;
+  const registeredType = getRegisteredTypeForSocket(ws);
+  if (registeredType) return !isSocketTypeAllowedInMode(registeredType);
+  // Anonymous socket (has not sent pluginConnected): allowed only in default
+  // 'cep' mode when no active CEP socket is already bound.
+  if (premiereBridgeMode === 'uxp') return true;
+  return Boolean(pluginSocket && ws !== pluginSocket);
 }
 
 function selectActivePluginSocket() {
-  const preferredTypes = ['cep', 'unknown'];
+  const preferredTypes = getPreferredTypesForMessage(null);
   for (const type of preferredTypes) {
     if (isOpenSocket(pluginSockets[type])) {
       pluginSocket = pluginSockets[type];
@@ -101,8 +167,7 @@ function selectActivePluginSocket() {
 }
 
 function getPreferredTypesForMessage(_message: any) {
-  // CEP is the only supported bridge since v1.3.3.
-  return ['cep', 'unknown'];
+  return premiereBridgeMode === 'uxp' ? ['uxp'] : ['cep', 'unknown'];
 }
 
 function selectPluginSocketForMessage(message: any): { socket: any; type: string } | null {
@@ -117,14 +182,6 @@ function selectPluginSocketForMessage(message: any): { socket: any; type: string
 
   selectActivePluginSocket();
   return pluginSocket ? { socket: pluginSocket, type: pluginSocketType || 'unknown' } : null;
-}
-
-function getPluginTypeForSocket(socket: any): string | null {
-  for (const [type, plugin] of Object.entries(pluginSockets)) {
-    if (plugin === socket) return type;
-  }
-
-  return null;
 }
 
 export function requestSequenceInfo() {
@@ -178,6 +235,9 @@ export function applyShortsCut(cut: unknown): Promise<any> {
 export function captureShortsCutPreset(): Promise<any> {
   return bridgeRequests.request('captureShortsCutPreset', 'shortsCutPresetCaptured', {}, 30000);
 }
+export function runPremiereCommand(command: string, params: Record<string, unknown> = {}, timeoutMs = 60000): Promise<any> {
+  return bridgeRequests.request('premiereCommand', 'premiereCommandResult', { command, params }, timeoutMs);
+}
 
 /**
  * Every clip on a track, with timeline offsets and source in/out points. The
@@ -197,13 +257,15 @@ function sourceTimelineClips(source: any): TimelineAudioClip[] {
     }));
 }
 
-export function startWebSocketServer() {
-  if (wss) return;
+export function startWebSocketServer(port = PORT): number {
+  if (wss) return Number(wss.address?.()?.port || port);
 
-  wss = new WebSocketServer({ port: PORT, host: HOST });
+  wss = new WebSocketServer({ port, host: HOST });
 
   wss.on('listening', () => {
-    console.log(`[WebSocket] Server listening on ws://${HOST}:${PORT}`);
+    const bound = wss?.address?.();
+    const actualPort = typeof bound === 'object' && bound ? bound.port : port;
+    console.log(`[WebSocket] Server listening on ws://${HOST}:${actualPort}`);
   });
 
   wss.on('error', (err: Error) => {
@@ -241,8 +303,8 @@ export function startWebSocketServer() {
       for (const [type, socket] of Object.entries(pluginSockets)) {
         if (socket === ws) {
           delete pluginSockets[type];
-          delete pluginVersions[type];
           delete pluginProtocols[type];
+          delete pluginVersions[type];
         }
       }
 
@@ -274,38 +336,44 @@ export function stopWebSocketServer() {
     for (const type of Object.keys(pluginSockets)) {
       delete pluginSockets[type];
     }
-    for (const type of Object.keys(pluginVersions)) {
-      delete pluginVersions[type];
+    for (const type of Object.keys(pluginProtocols)) {
       delete pluginProtocols[type];
     }
+    for (const type of Object.keys(pluginVersions)) {
+      delete pluginVersions[type];
+    }
+    currentSequenceInfo = null;
     isConnected = false;
   }
 }
 
 async function handleMessage(msg: any, ws?: any) {
-  if (ws && pluginSocket && ws !== pluginSocket && msg.requestId) return;
+  if (msg.type === 'pluginConnected') {
+    const newType = msg.pluginType || 'unknown';
+    pluginProtocols[newType] = Number(msg.protocolVersion) || 0;
+    pluginVersions[newType] = String(msg.bridgeVersion || '');
+    console.log(`[WebSocket] Premiere bridge type: ${newType}`);
+    if (msg.bridgeVersion) {
+      console.log('[WebSocket] Premiere bridge version:', msg.bridgeVersion);
+    }
+
+    if (ws) pluginSockets[newType] = ws;
+    selectActivePluginSocket();
+    console.log(`[WebSocket] Active Premiere bridge type: ${pluginSocketType || 'none'} (mode=${premiereBridgeMode})`);
+    if (isSocketTypeAllowedInMode(newType)) {
+      callbacks.onConnectionChange(isConnected);
+      requestSequenceInfo();
+    }
+    return;
+  }
+
+  // Strictly isolate CEP and UXP: ignore replies and sequence updates from any
+  // socket that is disallowed in the active bridge mode or not the active socket.
+  if (isDisallowedSocket(ws) || (ws && pluginSocket && ws !== pluginSocket)) return;
   if (bridgeRequests.receive(msg)) return;
   console.log('[WebSocket] Received:', msg.type);
 
   switch (msg.type) {
-    case 'pluginConnected':
-      {
-        const newType = msg.pluginType || 'unknown';
-        pluginProtocols[newType] = Number(msg.protocolVersion) || 0;
-        console.log(`[WebSocket] Premiere bridge type: ${newType}`);
-        if (msg.bridgeVersion) {
-          console.log('[WebSocket] Premiere bridge version:', msg.bridgeVersion);
-          pluginVersions[newType] = msg.bridgeVersion;
-        }
-
-        if (ws) pluginSockets[newType] = ws;
-        selectActivePluginSocket();
-        console.log(`[WebSocket] Active Premiere bridge type: ${pluginSocketType || 'none'}`);
-        callbacks.onConnectionChange(true);
-      }
-      requestSequenceInfo();
-      break;
-
     case 'sequenceInfo':
       if (ws && pluginSocket && ws !== pluginSocket) {
         break;
@@ -313,12 +381,9 @@ async function handleMessage(msg: any, ws?: any) {
       currentSequenceInfo = msg;
       callbacks.onSequenceInfo(msg);
       break;
-
-
   }
 }
 
-let multicamRunning = false;
 let timelineController: AbortController | null = null;
 let timelineCommitting = false;
 export function cancelTimelineOperation() {
@@ -331,7 +396,6 @@ export function cancelTimelineOperation() {
 
 export async function runAutoCut(config: any, onStart?: () => void) {
   if (timelineController) return { success: false, error: 'Wait for the current timeline job to finish.' };
-  multicamRunning = true;
   const controller = timelineController = new AbortController();
   timelineCommitting = false;
   try {
@@ -357,7 +421,7 @@ export async function runAutoCut(config: any, onStart?: () => void) {
   } catch (error) {
     console.error('[Multicam] Error:', error);
     callbacks.onResult({ success: false, canceled: controller.signal.aborted, operation: 'multicam', error: error instanceof Error ? error.message : 'Multicam failed' });
-  } finally { multicamRunning = false; timelineController = null; timelineCommitting = false; }
+  } finally { timelineController = null; timelineCommitting = false; }
 }
 
 export async function runSilenceRemoval(config: any, onStart?: () => void, transcribeForRetakes?: RetakeTranscriber) {

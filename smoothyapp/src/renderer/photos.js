@@ -50,6 +50,21 @@ export function initPhotos({ getUser, signIn, refreshCredits }) {
   ratioPicker.setItems(catalog.ASPECT_RATIOS.map(value => ({ value, label: value })), catalog.DEFAULT_ASPECT_RATIO);
   sizePicker.setItems(catalog.IMAGE_SIZES.map(value => ({ value, label: value })), catalog.DEFAULT_IMAGE_SIZE);
 
+  let modelPricesDirty = true;
+  function refreshModelPrices() {
+    modelPricesDirty = false;
+    const imageSize = $('photos-size').value;
+    const refs = selected ? 1 : references.length;
+    const promptLength = $('photos-prompt').value.length + $('photos-subject').value.length;
+    for (const model of choices) {
+      const modelEstimate = estimatePhotoCredits({ model: model.id, imageSize, references: refs, promptLength, count: 1 });
+      modelPicker.setPrice(model.id, modelEstimate ? `${formatPhotoEstimate(modelEstimate)} / image` : 'Estimate unavailable');
+    }
+  }
+  $('photos-model-menu')?.addEventListener('beforetoggle', event => {
+    if (event.newState === 'open' && modelPricesDirty) refreshModelPrices();
+  });
+
   function availability() {
     syncAccess();
     const current = action(), max = catalog.MODEL_CAPABILITIES[$('photos-model').value]?.maxReferences ?? 6;
@@ -58,10 +73,8 @@ export function initPhotos({ getUser, signIn, refreshCredits }) {
     const label = current === 'preset' ? `Generate ${presets.size} reaction${presets.size === 1 ? '' : 's'}` : actionNames[current];
     const estimate = formatPhotoEstimate(estimatePhotoCredits({ model: $('photos-model').value, imageSize: $('photos-size').value, references: selected ? 1 : references.length, promptLength: $('photos-prompt').value.length + $('photos-subject').value.length, count: presets.size || 1 }));
     $('photos-estimate').textContent = estimate;
-    for (const model of choices) {
-      const modelEstimate = estimatePhotoCredits({ model: model.id, imageSize: $('photos-size').value, references: selected ? 1 : references.length, promptLength: $('photos-prompt').value.length + $('photos-subject').value.length, count: 1 });
-      modelPicker.setPrice(model.id, modelEstimate ? `${formatPhotoEstimate(modelEstimate)} / image` : 'Estimate unavailable');
-    }
+    modelPricesDirty = true;
+    if ($('photos-model-menu')?.matches(':popover-open')) refreshModelPrices();
     $('photos-reactions-estimate').textContent = presets.size ? estimate : 'Choose reactions to see a total';
     $('photos-generate').title = $('photos-generate').ariaLabel = `${label} · uses Studio credits`;
     $('photos-reference-warning').textContent = tooMany ? `This model accepts up to ${max} reference pictures. Remove some attachments to send.` : '';

@@ -25,6 +25,9 @@ export function initChat({ getUser, signIn, refreshCredits }) {
     $('chat-status').classList.toggle('hidden', !visible);
     $('chat-status').classList.toggle('photo-error', visible);
   };
+  function syncSendDisabled() {
+    $('chat-send').disabled = stopping || filesLoading || (!busy && !canGenerateStudio(getUser())) || (!busy && !$('chat-prompt').value.trim() && !attachments.length);
+  }
   function availability() {
     const forced = !modelInfo(model).supportsNonThinking;
     $('chat-thinking').setAttribute('aria-checked', String(effectiveThinking()));
@@ -44,7 +47,7 @@ export function initChat({ getUser, signIn, refreshCredits }) {
     historyButton.textContent = historyView ? 'Back to chat' : 'History';
     historyPanel.classList.toggle('hidden', !historyView);
     $('chat-results').classList.toggle('hidden', historyView);
-    $('chat-send').disabled = stopping || filesLoading || (!busy && !canGenerateStudio(getUser())) || (!busy && !$('chat-prompt').value.trim() && !attachments.length);
+    syncSendDisabled();
     $('chat-send').classList.toggle('is-generating', busy);
     $('chat-send').classList.toggle('is-stopping', stopping);
     $('chat-send').setAttribute('aria-label', busy ? 'Stop generating' : 'Send message');
@@ -90,6 +93,18 @@ export function initChat({ getUser, signIn, refreshCredits }) {
     const follow = force || panel.scrollHeight - panel.scrollTop - panel.clientHeight < 96;
     return () => { if (follow) panel.scrollTop = panel.scrollHeight; };
   }
+  let paintRaf = 0;
+  let pendingPaintTurn = null;
+  function schedulePaintTurn(turn) {
+    pendingPaintTurn = turn;
+    if (paintRaf) return;
+    paintRaf = requestAnimationFrame(() => {
+      paintRaf = 0;
+      const target = pendingPaintTurn;
+      pendingPaintTurn = null;
+      if (target) paintTurn(target);
+    });
+  }
   function paintTurn(turn) {
     const scroll = followBottom();
     const reply = turn.replyElement;
@@ -101,10 +116,21 @@ export function initChat({ getUser, signIn, refreshCredits }) {
       let index = 0;
       turn.wordBirth ||= [];
       nodes.forEach(node => {
-        const fragment = document.createDocumentFragment();
-        for (const word of node.textContent.match(/\s+|\S+/g) || []) {
-          if (/^\s+$/.test(word)) { fragment.append(word); continue; }
+        const parts = node.textContent.match(/\s+|\S+/g);
+        if (!parts) return;
+        let hasFresh = false;
+        const startIdx = index;
+        for (const word of parts) {
+          if (/^\s+$/.test(word)) continue;
           const born = turn.wordBirth[index] ??= now; index++;
+          if (now - born < 160) hasFresh = true;
+        }
+        if (!hasFresh) return;
+        const fragment = document.createDocumentFragment();
+        let cursor = startIdx;
+        for (const word of parts) {
+          if (/^\s+$/.test(word)) { fragment.append(word); continue; }
+          const born = turn.wordBirth[cursor++];
           if (now - born >= 160) { fragment.append(word); continue; }
           const span = document.createElement('span'); span.className = 'chat-word'; span.textContent = word;
           span.style.animationDelay = `-${now - born}ms`; fragment.append(span);
@@ -227,7 +253,7 @@ export function initChat({ getUser, signIn, refreshCredits }) {
     if (messages.length > catalog.maxMessages || messages.reduce((sum, message) => sum + message.content.length, 0) > catalog.maxConversationChars) return status('This conversation is full. Start a new chat to continue.', true);
     const stamp = generation, turn = { prompt, model, thinking: effectiveThinking(), attachments: [...attachments], visibleText: '' };
     const request = { requestId: crypto.randomUUID(), turn, providerDone: false };
-    request.reveal = createWordReveal({ reducedMotion, update(text) { if (stamp !== generation || active !== request || stopping) return; turn.visibleText = text; paintTurn(turn); } });
+    request.reveal = createWordReveal({ reducedMotion, update(text) { if (stamp !== generation || active !== request || stopping) return; turn.visibleText = text; schedulePaintTurn(turn); } });
     active = request;
     attachments = []; attachmentChips($('chat-attachments'), attachments, true);
     turns.push(turn); busy = true; addMenu.hidePopover(); modelMenu.hidePopover(); $('chat-prompt').value = ''; render(true); status(turn.thinking ? 'Thinking…' : 'Replying…');
@@ -274,7 +300,7 @@ export function initChat({ getUser, signIn, refreshCredits }) {
   modelMenu.addEventListener('keydown', event => { if (event.key === 'Escape') { event.preventDefault(); modelMenu.hidePopover(); $('chat-model').focus(); } });
   window.addEventListener('resize', () => { if (modelMenu.matches(':popover-open')) positionModelMenu(); });
   $('chat-send').addEventListener('click', () => busy ? stop() : send());
-  $('chat-prompt').addEventListener('input', availability);
+  $('chat-prompt').addEventListener('input', syncSendDisabled);
   $('chat-prompt').addEventListener('keydown', event => { if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); if (!$('chat-send').disabled) send(); } });
   $('chat-signin-btn').addEventListener('click', signIn);
   const transcript = () => turns.filter(turn => turn.reply || turn.visibleText).map(turn => `You: ${turn.prompt}${turn.attachments?.length ? '\nAttached: ' + turn.attachments.map(file => file.name).join(', ') : ''}\n\nChat: ${turn.reply || turn.visibleText}${!turn.reply ? '\n[Incomplete reply]' : ''}`).join('\n\n');

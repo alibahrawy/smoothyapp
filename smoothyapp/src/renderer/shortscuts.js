@@ -515,8 +515,14 @@ export function initShortsCuts() {
     serverError.classList.toggle('hidden', !server.error);
   }
 
+  let renderDirty = false;
+  const shortscutsTab = document.getElementById('tab-shortscuts');
+  const isTabActive = () => Boolean(shortscutsTab?.classList.contains('active'));
+
   function render() {
     if (!state) return;
+    if (!isTabActive()) { renderDirty = true; return; }
+    renderDirty = false;
     statusText.textContent = state.busy ? 'ShortsCuts · working' : 'ShortsCuts';
     renderPlan();
     renderDeck();
@@ -1098,6 +1104,9 @@ export function initShortsCuts() {
 
   async function init() {
     bind();
+    window.addEventListener?.('smoothy:tab-change', (event) => {
+      if (event.detail?.tab === 'shortscuts' && renderDirty) render();
+    });
     try {
       state = await window.electronAPI.shortscutsState();
       render();

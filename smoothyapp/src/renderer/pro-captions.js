@@ -147,8 +147,12 @@ export function initProCaptions({ getCaptions, canSend, onStatus }) {
   }
 
   // ---------------------------------------------------------------- preview player
-  let time = 0, playing = true, lastFrame = 0, raf = 0, visible = true, shownCaption = null;
+  let time = 0, playing = true, lastFrame = 0, lastDrawAt = 0, raf = 0, visible = false, shownCaption = null;
   let wordEls = [];
+  let cachedWidth = 320;
+  let lastClockSecond = -1;
+  let staticDirty = true;
+  const FRAME_MS = 1000 / FPS;
 
   function sampleAt(t) {
     const caption = SAMPLE.find(c => t >= c.start && t < c.end) || null;
@@ -169,24 +173,16 @@ export function initProCaptions({ getCaptions, canSend, onStatus }) {
     });
   }
 
-  function draw() {
+  function applyStaticStyles(scale) {
     const t = TEMPLATES[template];
     const s = current();
-    const width = preview.clientWidth || 320;
-    const scale = width / 1920 * (s.size / 100);
-    const { caption, local } = sampleAt(time);
-    if (caption !== shownCaption) buildLine(caption);
     preview.style.setProperty('--line-y', `${t.positions[s.position] ?? t.positions.bottom}%`);
     line.style.font = t.font;
     line.style.fontSize = `${parseFloat(t.font.split(' ')[1]) * scale}px`;
     line.style.letterSpacing = `${t.letterSpacing}em`;
     line.style.wordSpacing = `${t.wordSpacing}em`;
     line.style.color = s.textColor;
-    const frame = Math.floor(local * FPS + 0.001);
-
     if (template === 'box-highlight') {
-      const k = frame >= POP.length ? 1 : POP[Math.max(0, frame)];
-      line.style.opacity = String(k);
       line.style.background = s.boxColor;
       line.style.borderRadius = `${s.boxRadius * scale}px`;
       line.style.padding = `0 ${20 * scale}px`;
@@ -200,6 +196,22 @@ export function initProCaptions({ getCaptions, canSend, onStatus }) {
       line.style.padding = '0';
       line.style.height = 'auto';
       line.style.lineHeight = '1';
+    }
+    staticDirty = false;
+  }
+
+  function draw() {
+    const t = TEMPLATES[template];
+    const s = current();
+    const scale = cachedWidth / 1920 * (s.size / 100);
+    const { caption, local } = sampleAt(time);
+    if (caption !== shownCaption) buildLine(caption);
+    if (staticDirty) applyStaticStyles(scale);
+    const frame = Math.floor(local * FPS + 0.001);
+
+    if (template === 'box-highlight') {
+      const k = frame >= POP.length ? 1 : POP[Math.max(0, frame)];
+      line.style.opacity = String(k);
     }
 
     const shadowAlpha = s.shadowOpacity / 100;
@@ -237,7 +249,13 @@ export function initProCaptions({ getCaptions, canSend, onStatus }) {
 
   function tick(now) {
     raf = 0;
-    if (playing && visible) {
+    if (!visible) return;
+    if (playing && lastDrawAt && now - lastDrawAt < FRAME_MS - 2) {
+      raf = requestAnimationFrame(tick);
+      return;
+    }
+    lastDrawAt = now;
+    if (playing) {
       if (footageReady && !footage.paused) {
         time = footage.currentTime % LOOP;
       } else {
@@ -246,8 +264,12 @@ export function initProCaptions({ getCaptions, canSend, onStatus }) {
       }
     }
     lastFrame = now;
-    progress.style.width = `${(time / LOOP) * 100}%`;
-    clock.textContent = `0:0${Math.floor(time)}`;
+    progress.style.transform = `scaleX(${time / LOOP})`;
+    const sec = Math.floor(time);
+    if (sec !== lastClockSecond) {
+      lastClockSecond = sec;
+      clock.textContent = `0:0${sec}`;
+    }
     draw();
     if (playing && visible) raf = requestAnimationFrame(tick);
   }
@@ -256,16 +278,29 @@ export function initProCaptions({ getCaptions, canSend, onStatus }) {
   footage?.addEventListener('loadeddata', () => { footageReady = true; footage.currentTime = time; syncFootage(); });
   footage?.addEventListener('error', () => { footageReady = false; footage.hidden = true; });
   function syncFootage() {
-    if (!footage || !footageReady) return;
-    // An interrupted play() (a quick pause or seek) is harmless; only a refused one stops the footage.
-    if (playing && visible) footage.play().catch(error => { if (error?.name !== 'AbortError') footageReady = false; });
-    else footage.pause();
+    if (!footage) return;
+    if (playing && visible) {
+      if (!footageReady && footage.readyState === 0) footage.load();
+      if (footageReady) footage.play().catch(error => { if (error?.name !== 'AbortError') footageReady = false; });
+    } else if (!footage.paused) {
+      footage.pause();
+    }
   }
   function seek(seconds) {
     time = seconds;
     if (footage && footageReady) footage.currentTime = seconds;
   }
-  const kick = () => { syncFootage(); if (!raf) { lastFrame = 0; raf = requestAnimationFrame(tick); } };
+  const kick = () => {
+    syncFootage();
+    if (visible && !raf) {
+      lastFrame = 0;
+      lastDrawAt = 0;
+      raf = requestAnimationFrame(tick);
+    } else if (!visible && raf) {
+      cancelAnimationFrame(raf);
+      raf = 0;
+    }
+  };
 
   function setPlaying(next) {
     playing = next;
@@ -275,10 +310,31 @@ export function initProCaptions({ getCaptions, canSend, onStatus }) {
     kick();
   }
   playBtn.addEventListener('click', () => setPlaying(!playing));
-  if ('IntersectionObserver' in window) {
-    new IntersectionObserver(entries => { visible = entries.some(entry => entry.isIntersecting) && !document.hidden; kick(); }).observe(preview);
+  let inView = false;
+  const updateVisible = () => {
+    visible = inView && !document.hidden;
+    if (visible) {
+      const measured = preview.clientWidth;
+      if (measured > 0 && measured !== cachedWidth) { cachedWidth = measured; staticDirty = true; }
+    }
+    kick();
+  };
+  if ('ResizeObserver' in window) {
+    new ResizeObserver(entries => {
+      const width = Math.round(entries[0]?.contentRect?.width || 0);
+      if (width > 0 && width !== cachedWidth) {
+        cachedWidth = width;
+        staticDirty = true;
+        if (visible) draw();
+      }
+    }).observe(preview);
   }
-  document.addEventListener('visibilitychange', () => { visible = !document.hidden; kick(); });
+  if ('IntersectionObserver' in window) {
+    new IntersectionObserver(entries => { inView = entries.some(entry => entry.isIntersecting); updateVisible(); }).observe(preview);
+  } else {
+    inView = true;
+  }
+  document.addEventListener('visibilitychange', updateVisible);
   if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) { seek(1.9); setPlaying(false); }
 
   // ---------------------------------------------------------------- send
@@ -340,7 +396,7 @@ export function initProCaptions({ getCaptions, canSend, onStatus }) {
     }
   }
 
-  const changed = () => { delete status.dataset.result; renderLabels(); persist(); draw(); refresh(); };
+  const changed = () => { delete status.dataset.result; staticDirty = true; renderLabels(); persist(); if (visible) draw(); refresh(); };
   Object.values(inputs).forEach(input => input.addEventListener('input', () => { readInputs(); changed(); }));
   templateButtons.forEach(button => button.addEventListener('click', () => {
     template = button.dataset.template;
@@ -373,7 +429,7 @@ export function initProCaptions({ getCaptions, canSend, onStatus }) {
   window.electronAPI.onAuthStateChange?.(() => { void refreshAccess(); });
   loadInputs();
   renderLabels();
-  kick();
+  staticDirty = true;
   void refreshAccess();
   return { refresh, section };
 }

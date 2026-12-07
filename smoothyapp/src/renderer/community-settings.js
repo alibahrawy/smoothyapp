@@ -183,7 +183,12 @@ export function initCommunitySettings({ signIn } = {}) {
     </li>`).join('');
   }
 
+  let renderDirty = false;
+  const anyPaneActive = () => panes.some((pane) => pane.classList.contains('active'));
+
   function render() {
+    if (!anyPaneActive()) { renderDirty = true; return; }
+    renderDirty = false;
     if (!draft && me()) resetDraft();
     renderPreview();
     renderColors();
@@ -329,8 +334,12 @@ export function initCommunitySettings({ signIn } = {}) {
 
     // Opening either pane connects, so saving and unblocking work straight away.
     for (const pane of panes) {
-      new MutationObserver(() => { if (pane.classList.contains('active')) void connectIfNeeded(); })
-        .observe(pane, { attributes: true, attributeFilter: ['class'] });
+      new MutationObserver(() => {
+        if (pane.classList.contains('active')) {
+          if (renderDirty) render();
+          void connectIfNeeded();
+        }
+      }).observe(pane, { attributes: true, attributeFilter: ['class'] });
     }
   }
 

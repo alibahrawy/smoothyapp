@@ -161,6 +161,14 @@ const cepPathInput = document.getElementById('cep-path-input');
 const cepBrowseBtn = document.getElementById('cep-browse-btn');
 const cepResetBtn = document.getElementById('cep-reset-btn');
 const cepInstallBtn = document.getElementById('cep-install-btn');
+const cepBridgePanel = document.getElementById('cep-bridge-panel');
+const uxpBridgePanel = document.getElementById('uxp-bridge-panel');
+const uxpStatusDot = document.getElementById('uxp-status-dot');
+const uxpStatusText = document.getElementById('uxp-status-text');
+const uxpPathInput = document.getElementById('uxp-path-input');
+const uxpInstallBtn = document.getElementById('uxp-install-btn');
+const uxpOpenFolderBtn = document.getElementById('uxp-open-folder-btn');
+const premiereBridgeModeSwitch = document.getElementById('premiere-bridge-mode');
 
 // NLE Selector DOM Elements
 const nleAutoBtn = document.getElementById('nle-auto-btn');
@@ -250,14 +258,20 @@ async function init() {
   setupElectronListeners();
   setupStudioEvents();
   setupReviewUI();
-  await setupPreferenceEvents();
-  await initAppPreferences({ applyStudio: applyStudioPreference }).load();
+  await Promise.all([
+    setupPreferenceEvents(),
+    initAppPreferences({ applyStudio: applyStudioPreference }).load(),
+  ]);
 
-  // Initialize auth state
-  await initAuth();
+  // Initialize auth + core status in parallel instead of a sequential IPC waterfall.
+  const [, status, websiteStatus, version, updateState] = await Promise.all([
+    initAuth(),
+    window.electronAPI.getStatus(),
+    window.electronAPI.getWebsiteConnectionStatus().catch(() => ({ connected: false })),
+    window.electronAPI.getAppVersion().catch(() => null),
+    window.electronAPI.getUpdateState().catch(() => null),
+  ]);
 
-  // Get initial NLE status
-  const status = await window.electronAPI.getStatus();
   if (status.nle) state.activeNLE = status.nle;
   updateConnection(status.connected, status.nle);
   updateNLESelectorUI();
@@ -267,28 +281,25 @@ async function init() {
     displaySequenceInfo(status.sequenceInfo);
   }
 
-  // Get initial website connection status
-  const websiteStatus = await window.electronAPI.getWebsiteConnectionStatus();
   updateWebsiteConnection(websiteStatus.connected);
 
   // Show the real app version (never hardcode it again)
-  try {
-    const version = await window.electronAPI.getAppVersion();
-    if (version) {
-      const label = `v${version}`;
-      if (settingsCurrentVersion) settingsCurrentVersion.textContent = version;
-      if (settingsUpdatesVersion) settingsUpdatesVersion.textContent = `Version ${version}`;
-      const aboutVersion = document.getElementById('settings-about-version');
-      if (aboutVersion) aboutVersion.textContent = `Version ${version}`;
-      if (sidebarVersion) {
-        sidebarVersion.textContent = label;
-        sidebarVersion.title = `SmoothyApp ${version}`;
-      }
-      state.appVersion = version;
+  if (version) {
+    const label = `v${version}`;
+    if (settingsCurrentVersion) settingsCurrentVersion.textContent = version;
+    if (settingsUpdatesVersion) settingsUpdatesVersion.textContent = `Version ${version}`;
+    const aboutVersion = document.getElementById('settings-about-version');
+    if (aboutVersion) aboutVersion.textContent = `Version ${version}`;
+    if (sidebarVersion) {
+      sidebarVersion.textContent = label;
+      sidebarVersion.title = `SmoothyApp ${version}`;
     }
-  } catch {}
+    state.appVersion = version;
+  }
 
-  try { applyUpdateState(await window.electronAPI.getUpdateState()); } catch {}
+  if (updateState) {
+    try { applyUpdateState(updateState); } catch {}
+  }
 
   // Caption model list + engine status
   loadCaptionLanguages().then(loadCaptionModels);
@@ -617,10 +628,16 @@ function setupEventListeners() {
       // Show corresponding tab content
       document.querySelectorAll('.tab-content').forEach(c => c.classList.remove('active'));
       document.getElementById(`tab-${tab}`).classList.add('active');
+      window.dispatchEvent(new CustomEvent('smoothy:tab-change', { detail: { tab } }));
       if (tab === 'photos') photosTools?.activate();
       if (tab === 'chat') chatTools?.activate();
       if (tab === 'agentic') agenticTools?.activate();
       else agenticTools?.deactivate();
+      if (tab === 'logs') flushPendingLogs();
+      if (tab === 'compressor' && !compressorHardwareProbed) {
+        compressorHardwareProbed = true;
+        void refreshCompressorHardware();
+      }
 
       // Update tabs if switching
       if (tab === 'silence' && state.sequenceInfo) {
@@ -829,6 +846,11 @@ function setupEventListeners() {
   cepBrowseBtn.addEventListener('click', browseCepPath);
   cepResetBtn.addEventListener('click', resetCepPath);
   cepInstallBtn.addEventListener('click', reinstallLegacyBridge);
+  uxpInstallBtn?.addEventListener('click', installUxpPlugin);
+  uxpOpenFolderBtn?.addEventListener('click', () => window.electronAPI.openUxpFolder());
+  premiereBridgeModeSwitch?.querySelectorAll('[data-bridge-mode]').forEach(btn => {
+    btn.addEventListener('click', () => switchPremiereBridgeMode(btn.dataset.bridgeMode));
+  });
 
   // NLE selector
   if (nleAutoBtn) {
@@ -1580,9 +1602,32 @@ function setupElectronListeners() {
     if (data.isLinux) lockEditorToResolveOnLinux();
   });
 
-  // Log streaming from main process
+  // Log streaming from main process: buffer while the Dev tab is hidden so
+  // background log lines never mutate the DOM or force layout recalculation.
+  const pendingLogs = [];
+  window._flushPendingLogs = () => {
+    if (!logsContainer || pendingLogs.length === 0) return;
+    const frag = document.createDocumentFragment();
+    while (pendingLogs.length > 0) {
+      const item = pendingLogs.shift();
+      const entry = document.createElement('div');
+      entry.className = `log-entry log-level-${item.level}`;
+      entry.innerHTML = `<span class="log-time">${item.timestamp}</span>${escapeHtml(item.message)}`;
+      frag.appendChild(entry);
+    }
+    logsContainer.appendChild(frag);
+    while (logsContainer.children.length > 500) {
+      logsContainer.removeChild(logsContainer.firstChild);
+    }
+    logsContainer.scrollTop = logsContainer.scrollHeight;
+  };
   window.electronAPI.onLogMessage((data) => {
     if (!logsContainer) return;
+    if (state.currentTab !== 'logs') {
+      pendingLogs.push(data);
+      if (pendingLogs.length > 500) pendingLogs.shift();
+      return;
+    }
     const entry = document.createElement('div');
     entry.className = `log-entry log-level-${data.level}`;
     entry.innerHTML = `<span class="log-time">${data.timestamp}</span>${escapeHtml(data.message)}`;
@@ -1593,6 +1638,10 @@ function setupElectronListeners() {
       logsContainer.removeChild(logsContainer.firstChild);
     }
   });
+}
+
+function flushPendingLogs() {
+  window._flushPendingLogs?.();
 }
 
 function escapeHtml(text) {
@@ -3338,10 +3387,21 @@ function parseCaptionClock(raw) {
   return NaN;
 }
 
+let captionEditRefreshTimer = null;
+function scheduleCaptionEditRefresh() {
+  clearTimeout(captionEditRefreshTimer);
+  captionEditRefreshTimer = setTimeout(() => {
+    captionEditRefreshTimer = null;
+    updateCaptionExports();
+    refreshCaptionSearch();
+  }, 120);
+}
+
 function displayCaptionsPreview(captions) {
   captionsPreviewSection.style.display = 'block';
   captionsCount.textContent = `${captions.length} captions`;
   captionsPreview.innerHTML = '';
+  const frag = document.createDocumentFragment();
   captions.forEach((caption, index) => {
     const row = document.createElement('div'); row.className = 'caption-item';
     row.innerHTML = `<div class="caption-row-heading">Caption ${index + 1}</div><div class="caption-time-inputs"><label>Start<input type="text" inputmode="decimal" value="${formatCaptionClock(caption.startTime)}" aria-label="Caption ${index + 1} start"></label><label>End<input type="text" inputmode="decimal" value="${formatCaptionClock(caption.endTime)}" aria-label="Caption ${index + 1} end"></label></div><textarea class="caption-text-editor" dir="auto" aria-label="Caption ${index + 1} text" rows="2">${escapeHtml(caption.text)}</textarea><p class="caption-warning help-text"></p>`;
@@ -3349,7 +3409,7 @@ function displayCaptionsPreview(captions) {
     row.querySelector('textarea').addEventListener('input', event => {
       invalidateCaptionReformat(); discardCaptionReplacementUndo(); state.captionEdited = true;
       caption.text = event.target.value; state.captionRaw[index].text = event.target.value;
-      updateCaptionExports(); warning.textContent = captionWarning(caption); refreshCaptionSearch();
+      warning.textContent = captionWarning(caption); scheduleCaptionEditRefresh();
     });
     row.querySelectorAll('input').forEach((input, field) => {
       const commitTiming = (resetInvalid) => {
@@ -3371,8 +3431,9 @@ function displayCaptionsPreview(captions) {
       input.addEventListener('input', () => commitTiming(false));
       input.addEventListener('change', () => commitTiming(true));
     });
-    captionsPreview.appendChild(row);
+    frag.appendChild(row);
   });
+  captionsPreview.appendChild(frag);
   refreshCaptionSearch();
 }
 
@@ -3727,20 +3788,61 @@ async function toggleWebsiteConnection() {
 // Bridge Settings Functions
 // ========================================
 
+function renderBridgeModeUI(mode) {
+  const activeMode = mode === 'uxp' ? 'uxp' : 'cep';
+  premiereBridgeModeSwitch?.querySelectorAll('[data-bridge-mode]').forEach(btn => {
+    btn.setAttribute('aria-checked', btn.dataset.bridgeMode === activeMode ? 'true' : 'false');
+  });
+  cepBridgePanel?.classList.toggle('hidden', activeMode !== 'cep');
+  uxpBridgePanel?.classList.toggle('hidden', activeMode !== 'uxp');
+}
+
+async function switchPremiereBridgeMode(mode) {
+  const next = mode === 'uxp' ? 'uxp' : 'cep';
+  const result = await window.electronAPI.setPremiereBridgeMode(next);
+  if (result?.success) {
+    renderBridgeModeUI(result.mode);
+    await loadBridgeStatus();
+    const status = await window.electronAPI.getStatus();
+    updateConnection(status.connected, status.activeNLE);
+    if (status.sequenceInfo) displaySequenceInfo(status.sequenceInfo);
+  }
+}
+
 async function loadBridgeStatus() {
   try {
     const status = await window.electronAPI.getBridgeStatus();
+    const mode = status.mode === 'uxp' ? 'uxp' : 'cep';
+    renderBridgeModeUI(mode);
+
     const cep = status.cep || {};
     cepPathInput.value = status.extensionsPath || '';
     cepPathInput.placeholder = 'Not set';
 
     if (cep.installed) {
       bridgeStatusDot.className = 'connection-dot connected';
-      bridgeStatusText.textContent = 'CEP bridge installed';
+      bridgeStatusText.textContent = status.runtime?.cepConnected
+        ? `CEP bridge connected (${status.version || status.bundledVersion || 'installed'})`
+        : `CEP bridge installed (${status.version || status.bundledVersion || 'ready'})`;
     } else {
       bridgeStatusDot.className = 'connection-dot disconnected';
-      bridgeStatusText.textContent = 'Bridge not installed';
+      bridgeStatusText.textContent = 'CEP bridge not installed';
     }
+
+    const uxp = status.uxp || {};
+    if (uxpPathInput) uxpPathInput.value = uxp.installPath || uxp.sourcePath || '';
+    if (uxpStatusDot && uxpStatusText) {
+      if (uxp.installed) {
+        uxpStatusDot.className = 'connection-dot connected';
+        uxpStatusText.textContent = status.runtime?.uxpConnected
+          ? `UXP plugin connected (${uxp.version || uxp.bundledVersion || '1.0.0'})`
+          : `UXP plugin installed (${uxp.version || uxp.bundledVersion || '1.0.0'})`;
+      } else {
+        uxpStatusDot.className = 'connection-dot disconnected';
+        uxpStatusText.textContent = 'UXP plugin not installed yet';
+      }
+    }
+    state.bridgeInstalled = mode === 'uxp' ? !!uxp.installed : !!cep.installed;
   } catch (err) {
     bridgeStatusDot.className = 'connection-dot disconnected';
     bridgeStatusText.textContent = 'Error checking bridge';
@@ -3754,6 +3856,29 @@ async function loadBridgeStatus() {
   } catch (err) {
     console.warn('Failed to get NLE status:', err);
   }
+}
+
+async function installUxpPlugin() {
+  if (!uxpInstallBtn) return;
+  uxpInstallBtn.textContent = 'Installing...';
+  uxpInstallBtn.disabled = true;
+  try {
+    const result = await window.electronAPI.installUxpBridge();
+    if (result?.success) {
+      uxpInstallBtn.textContent = 'Installed!';
+      await loadBridgeStatus();
+    } else {
+      uxpInstallBtn.textContent = 'Failed';
+      showError('UXP install failed: ' + (result?.error || 'Unknown error'));
+    }
+  } catch {
+    uxpInstallBtn.textContent = 'Failed';
+    showError('UXP install error');
+  }
+  setTimeout(() => {
+    uxpInstallBtn.textContent = 'Install UXP Plugin';
+    uxpInstallBtn.disabled = false;
+  }, 2000);
 }
 
 async function browseCepPath() {
@@ -4117,13 +4242,18 @@ async function refreshCompressorHardware() {
   }
 }
 
+let compressorHardwareProbed = false;
+
 async function initCompressor() {
   loadCompressorSettings();
   setupCompressorListeners();
   setupCompressorIPCListeners();
   syncEncoderControlsUI();
   updateCompressorUI();
-  await refreshCompressorHardware();
+  if (state.currentTab === 'compressor') {
+    compressorHardwareProbed = true;
+    await refreshCompressorHardware();
+  }
 }
 
 function setupCompressorListeners() {
@@ -4370,14 +4500,6 @@ async function browseCompressorFolderOnly() {
     console.error('Failed to browse folder:', e);
     showCompressorError('Failed to open folder browser');
   }
-}
-
-async function browseCompressorSource() {
-  return browseCompressorFiles();
-}
-
-async function selectCompressorSource(sourcePath) {
-  return selectCompressorSources([sourcePath]);
 }
 
 async function rescanCompressorSourcesForMode() {
@@ -5625,7 +5747,7 @@ function updateAssetsUI() {
   renderAssetsFileList();
   const tools = document.querySelector('.assets-tools-section');
   if (assetsState.items.length) assetsPreviewSection.after(tools); else document.getElementById('assets-input-section').before(tools);
-  document.getElementById('assets-local-note').textContent = assetsState.items.length ? 'Models download once. Images stay on this computer.' : 'Models download once. Images stay on this computer.';
+  document.getElementById('assets-local-note').textContent = 'Models download once. Images stay on this computer.';
   const enabled = assetsState.items.length > 0 && !assetsState.busy;
   document.getElementById('assets-input-section').classList.toggle('hidden', assetsState.items.length > 0);
   for (const id of ['assets-clear-btn', 'assets-replace-btn', 'assets-repaste-btn', 'assets-remove-background-btn', 'assets-upscale-btn', 'assets-upscale-factor', 'assets-restore-btn']) {

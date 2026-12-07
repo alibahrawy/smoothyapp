@@ -71,7 +71,7 @@ export function parseAnalysis(stderr: string): { silences: Silence[]; loudness: 
 }
 
 export async function analyzeWav(ffmpeg: string, wav: string, options: { thresholdDb: number; minSilence: number }): Promise<ReturnType<typeof parseAnalysis>> {
-  const { stderr } = await exec(ffmpeg, ['-nostdin', '-hide_banner', '-nostats', '-i', wav, '-af', `silencedetect=n=${options.thresholdDb}dB:d=${options.minSilence},ebur128=peak=true`, '-f', 'null', '-'], { maxBuffer: 32 * 1024 * 1024 });
+  const { stderr } = await exec(ffmpeg, ['-nostdin', '-hide_banner', '-nostats', '-i', wav, '-af', `silencedetect=n=${options.thresholdDb}dB:d=${options.minSilence},ebur128=peak=true`, '-f', 'null', '-'], { maxBuffer: 32 * 1024 * 1024, windowsHide: true });
   return parseAnalysis(stderr);
 }
 
@@ -131,7 +131,7 @@ export async function planMulticam(project: EditProject, cameras: Camera[], ctx:
     const audioAsset: EditAsset | undefined = camera.mic ? project.assets[camera.mic] : videos[i];
     if (!audioAsset?.hasAudio) throw new EditOpError(`${camera.mic ? `Mic asset "${camera.mic}"` : `Camera "${camera.asset}"`} has no audio for speaker detection.`);
     const wav = path.join(ctx.workDir, `vad-${i}.wav`);
-    await exec(ctx.ffmpeg, ['-nostdin', '-hide_banner', '-loglevel', 'error', '-ss', String(from), '-t', String(total - from), '-i', audioAsset.path, '-vn', '-ac', '1', '-ar', '16000', '-sample_fmt', 's16', '-f', 'wav', '-y', wav], { maxBuffer: 4 * 1024 * 1024 });
+    await exec(ctx.ffmpeg, ['-nostdin', '-hide_banner', '-loglevel', 'error', '-ss', String(from), '-t', String(total - from), '-i', audioAsset.path, '-vn', '-ac', '1', '-ar', '16000', '-sample_fmt', 's16', '-f', 'wav', '-y', wav], { maxBuffer: 4 * 1024 * 1024, windowsHide: true });
     sources.push({ path: wav, speaker });
     ctx.onProgress?.(10 + (i / cameras.length) * 30, `Extracted audio ${i + 1} of ${cameras.length}`);
   }

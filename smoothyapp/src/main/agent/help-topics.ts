@@ -120,8 +120,18 @@ Verification diff clean (no clipped or leaked words, no silent clips), contact s
 imported with no offline media, captions/chapters/credits written to Edit/.
 `;
 
-const PREMIERE = `# Premiere round-trip
+const PREMIERE = `# Premiere in-place editing & round-trip
 
+## Primary workflow (Premiere connected): edit like a human inside Premiere
+Never chop a recording externally and import dozens of individual clips when Premiere is connected.
+Read the live Human Editing Rules (\`smoothy_help topic:"human-editing"\` or \`smoothy://rules/human-editing\`) before editing:
+1. Duplicate the editor's working sequence first (\`smoothy_premiere action:"sequence_duplicate"\`).
+2. Keep or place one continuous master clip (\`place_master\`) and cut **in place** via \`smoothy_premiere action:"cut_in_place"\` (\`removeRanges\` descending, \`keepRanges\` on the single master item, or \`clips\` from \`smoothy_cut cut_phrases\`) so 100% of source handles stay editable.
+3. Fine-tune J/L cuts with \`trim_roll\`, add 2–4 frame \`Constant Power\` audio fades across dialogue cuts (\`transitions trackType:"audio"\`), and reuse the editor's ShortsCuts & \`.prfpset\` presets first (\`smoothy_shortscuts\`).
+4. Put punch-ins and looks on **Adjustment Layers** (\`adjustment_layer\` with Transform \`AE.ADBE Geometry2\` and \`eyeAnchor\` from \`vision_faces\`), duck music with real volume keyframes (\`audio_duck\`), and inspect rendered Premiere frames with \`frame_export\`.
+
+## Headless / XML round-trip (\`smoothy_nle\`)
+Use \`smoothy_nle\` when building headless with \`smoothy_edit\`:
 - **Build at the source frame rate.** Footage at 24 fps goes into a 24 fps sequence even if the editor's template is 4K30.
 - **FCP7 xmeml v4 Basic Motion:** \`center\` is in **half-sequence-frame units**, independent of clip size:
   vert 0.1 = 108 px in a 2160-high sequence.
@@ -136,7 +146,7 @@ const PREMIERE = `# Premiere round-trip
 - After importing: check offline media is 0 and capture a few frames.
 - Some third-party Premiere MCP clients truncate results over 64 KB unless the client writes stdout synchronously.
 
-## In Smoothy
+## In Smoothy (headless XML)
 1. Build the edit headless (\`smoothy_edit\`, \`smoothy_cut\` cut_phrases place:true). Create the project at the source fps.
 2. Speaker tiles and share areas: \`smoothy_edit\` region {asset, name, crop:[x,y,w,h]} makes a virtual source on the
    original file (source timecode kept, no re-encode). Punch in with {op:"set", clip, zoom, anchor:[ex, ey]}.
@@ -216,5 +226,12 @@ export const HELP_TOPICS: Record<string, HelpTopic> = {
 };
 
 export function topicList(): { topic: string; title: string; summary: string }[] {
-  return Object.entries(HELP_TOPICS).map(([topic, item]) => ({ topic, title: item.title, summary: item.summary }));
+  return [
+    ...Object.entries(HELP_TOPICS).map(([topic, item]) => ({ topic, title: item.title, summary: item.summary })),
+    {
+      topic: 'human-editing',
+      title: 'Human editing rules (.md)',
+      summary: 'Live user-editable Markdown rules for cutting, adjustment layers, ShortsCuts, J/L cuts, and mixing inside Premiere Pro.'
+    }
+  ];
 }

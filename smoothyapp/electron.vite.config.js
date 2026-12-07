@@ -10,7 +10,7 @@ export default defineConfig(({ command }) => ({
     build: {
       rollupOptions: {
         input: { index: 'src/main/index.ts', 'assets-worker': 'src/main/assets-worker.ts' },
-        external: ['unpdf', 'mammoth', 'ws', 'sharp', 'onnxruntime-node', '@fugood/whisper.node', /^@fugood\/node-whisper-.*/]
+        external: ['unpdf', 'mammoth', 'ws', 'sharp', 'onnxruntime-node']
       }
     }
   },

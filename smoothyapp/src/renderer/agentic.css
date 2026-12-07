@@ -897,3 +897,125 @@
     flex-direction: column;
   }
 }
+
+.agentic-rules-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.agentic-rules-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.agentic-rules-badge {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--background-secondary);
+  color: var(--foreground-secondary);
+}
+
+.agentic-rules-badge[data-state="custom"] {
+  border-color: color-mix(in oklch, var(--primary) 50%, var(--border));
+  color: var(--primary);
+}
+
+.agentic-rules-badge[data-state="dirty"] {
+  border-color: #d97706;
+  color: #d97706;
+}
+
+.agentic-rules-read {
+  max-height: 360px;
+  overflow-y: auto;
+  padding: 12px 14px;
+  margin-top: 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--background);
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--foreground);
+}
+
+.agentic-rules-read h2,
+.agentic-rules-read h3,
+.agentic-rules-read h4 {
+  margin: 12px 0 6px;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.agentic-rules-read h2:first-child {
+  margin-top: 0;
+}
+
+.agentic-rules-read p,
+.agentic-rules-read ul,
+.agentic-rules-read ol {
+  margin: 0 0 8px;
+}
+
+.agentic-rules-read ul,
+.agentic-rules-read ol {
+  padding-left: 18px;
+}
+
+.agentic-rules-read li {
+  margin-bottom: 4px;
+}
+
+.agentic-rules-read code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--background-secondary);
+}
+
+.agentic-rules-code {
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--background-secondary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+  overflow-x: auto;
+  margin-bottom: 8px;
+}
+
+.agentic-rules-edit-wrap {
+  margin-top: 10px;
+}
+
+.agentic-rules-editor {
+  width: 100%;
+  min-height: 280px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--background);
+  color: var(--foreground);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.agentic-rules-edit-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 8px;
+}
+
+.agentic-rules-actions {
+  margin-top: 10px;
+}
+

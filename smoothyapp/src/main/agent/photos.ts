@@ -11,7 +11,7 @@
 
 import fs from 'node:fs/promises';
 import path from 'node:path';
-import sharp from 'sharp';
+import { loadSharp } from '../lazy-deps';
 
 export type PhotoLicense = 'pd' | 'cc-by';
 
@@ -108,6 +108,7 @@ export async function downloadPhoto(fetcher: Fetcher, hit: PhotoHit, file: strin
 
 /** Writes image bytes, resized to maxWidth when wider. */
 export async function savePhoto(buffer: Buffer, file: string, maxWidth = 3840): Promise<{ path: string; width: number; height: number; resized: boolean }> {
+  const sharp = await loadSharp();
   const meta = await sharp(buffer).metadata();
   if (!meta.width || !meta.height) throw new Error('That download is not a readable image.');
   await fs.mkdir(path.dirname(file), { recursive: true });

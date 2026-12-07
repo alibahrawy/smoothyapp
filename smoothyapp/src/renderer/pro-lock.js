@@ -72,7 +72,10 @@ function init() {
   const run = () => void refresh(entries);
   run();
   window.electronAPI.onAuthStateChange?.(run);
-  document.querySelectorAll('.nav-item[data-tab]').forEach((item) => item.addEventListener('click', run));
+  const gatedTabs = new Set(FEATURES.map((f) => (f.id === 'agent' ? 'agentic' : f.id)));
+  document.querySelectorAll('.nav-item[data-tab]').forEach((item) => {
+    if (gatedTabs.has(item.dataset.tab)) item.addEventListener('click', run);
+  });
 }
 
 if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
